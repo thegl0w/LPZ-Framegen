@@ -100,16 +100,64 @@ static int read_cfg(const char *key, int def) {
 #define SAIDA_DEFAULT 0   /* test builds: BOOT3_CFLAGS="-DWAIT_FOREVER -DSAIDA_DEFAULT=1440" (then "saida=0" in the config turns it off) */
 #endif
 static int read_saida(void) { return read_cfg("saida", SAIDA_DEFAULT); }
+/* NATIVE 1440p ("nativo=1"; with saida=1440 only). Console run "exp1440-f" (2026-12-01): the game takes its display size
+ * from the video-out mode table (static at 0xe3bd480, entries {W,H,60,1,format} x {1080p,4K} x {SDR,HDR}), filled by the
+ * static initializer 0x8504940 from the rodata constant 0x9aaacc0 = {3840,2160,60,1} (its only reader). With that constant
+ * (and any entry already filled from it: SDR 0xe3bd4ac, HDR 0xe3bd504) at 2560x1440 the whole game sees a 1440p display, as
+ * on a 1080p TV: setup output, post/UI and the device's display size all 2560x1440, the scene scale relative to it. Scene
+ * scale 1.0 (2560x1440) on the stock 728 MB render memory ran 271 s, stable; it crashed in 6-7 s without the table patch.
+ * The render-size callback stays stock there (it reads the device's display size, now 1440p).
+ * Build flag: only built with -DNATIVO_DEFAULT=0|1 (build.sh NATIVO=0|1: the default when the config has no "nativo=");
+ * without it boot3 is byte-identical to the 1440p-output-only build. */
+#ifdef NATIVO_DEFAULT
+static int g_nativo;   /* 1 once the mode table is patched */
+static int modetab_check(pid_t pid, int filled[2]) {   /* 0 = stock (patchable), <0 = unknown bytes: leave it */
+  static const uint8_t K4[16] = {0x00, 0x0f, 0, 0, 0x70, 0x08, 0, 0, 0x3c, 0, 0, 0, 0x01, 0, 0, 0};   /* {3840,2160,60,1} */
+  static const uint32_t ENT[2] = {0xe3bd4acu, 0xe3bd504u};
+  uint8_t k[16]; uint32_t t[4];
+  if (kernel_proc_copyout(pid, BASE + 0x9aaacc0, k, 16) || memcmp(k, K4, 16)) return -1;
+  for (int i = 0; i < 2; i++) {   /* each entry: all zero (static initializer not run yet) or exactly the 4K entry */
+    if (kernel_proc_copyout(pid, BASE + ENT[i], t, 16)) return -2;
+    filled[i] = !memcmp(t, K4, 16);
+    if (!filled[i] && (t[0] | t[1] | t[2] | t[3])) return -3;
+  }
+  return 0;
+}
+static int modetab_write(pid_t pid, const int filled[2], uint32_t w, uint32_t h) {
+  static const uint32_t SITE[3] = {0x9aaacc0u, 0xe3bd4acu, 0xe3bd504u};
+  for (int i = 0; i < 3; i++) {
+    if (i && !filled[i - 1]) continue;
+    uint32_t wh[2] = {w, h}, chk[2];
+    if (write_code(pid, BASE + SITE[i], wh, 8) || kernel_proc_copyout(pid, BASE + SITE[i], chk, 8) || chk[0] != w || chk[1] != h) {
+      static const uint32_t K4WH[2] = {3840, 2160};   /* undo: a half-patched table is the 1080p fallback of run d */
+      for (int j = 0; j <= i; j++) if (!j || filled[j - 1]) write_code(pid, BASE + SITE[j], K4WH, 8);
+      return -1 - i;
+    }
+  }
+  return 0;
+}
+#endif
 static int apply_saida(pid_t pid) {   /* frozen, before the swapchain exists: 1440 = applied, 0 = left 4K */
   static const uint32_t OUT_RVA[3] = {0x3f73db4u, 0x3f73dc9u, 0x3f73dd7u};   /* mov eax,[rbx+0xe10] / mov eax,[rbx+0xe14] / mov ecx,[rbx+0xe14] */
   static const uint8_t OUT_ORIG[3][6] = {{0x8b, 0x83, 0x10, 0x0e, 0, 0}, {0x8b, 0x83, 0x14, 0x0e, 0, 0}, {0x8b, 0x8b, 0x14, 0x0e, 0, 0}};
   static const uint8_t S1[6] = {0x8b, 0x88, 0x08, 0x06, 0, 0}, S2[6] = {0x8b, 0x90, 0x0c, 0x06, 0, 0};   /* render-size callback */
   static const uint8_t C1[7] = {0x0f, 0x45, 0x88, 0xf0, 0x05, 0, 0}, C2[7] = {0x0f, 0x45, 0x90, 0xf4, 0x05, 0, 0};
   static const uint8_t NOP7[7] = {0x0f, 0x1f, 0x80, 0, 0, 0, 0};
+#ifdef NATIVO_DEFAULT
+  const uint32_t w = 2560, h = 1440;
+  int nat = read_cfg("nativo", NATIVO_DEFAULT) != 0, filled[2] = {0, 0};
+  for (int i = 0; i < 3; i++) {
+    uint8_t c6[6]; if (kernel_proc_copyout(pid, BASE + OUT_RVA[i], c6, 6) || memcmp(c6, OUT_ORIG[i], 6)) { fprintf(g_log, "saida 1440p: local %d diferente, saida 4K\n", i); return 0; }
+  }
+  if (nat) { int rc = modetab_check(pid, filled);
+    if (rc) { fprintf(g_log, "1440p nativo: tabela de modos de video diferente (rc=%d), fica a saida 1440p sem ela\n", rc); nat = 0; } }
+  int cb = read_cfg("saida_cb", nat ? 0 : 1) != 0;   /* native (as run f): the callback stays stock */
+#else
   const uint32_t w = 2560, h = 1440; int cb = read_cfg("saida_cb", 1) != 0;
   for (int i = 0; i < 3; i++) {
     uint8_t c6[6]; if (kernel_proc_copyout(pid, BASE + OUT_RVA[i], c6, 6) || memcmp(c6, OUT_ORIG[i], 6)) { fprintf(g_log, "saida 1440p: local %d diferente, saida 4K\n", i); return 0; }
   }
+#endif
   if (cb) {
     uint8_t a[6], b[6], c[7], d[7];
     if (kernel_proc_copyout(pid, BASE + 0x64fe33f, a, 6) || kernel_proc_copyout(pid, BASE + 0x64fe352, b, 6) ||
@@ -123,13 +171,27 @@ static int apply_saida(pid_t pid) {   /* frozen, before the swapchain exists: 14
       fprintf(g_log, "saida 1440p: escrita %d falhou, saida 4K\n", i); return 0;
     }
   }
+#ifdef NATIVO_DEFAULT
+  if (nat) {   /* after the output sites (a failed table write leaves the run c setup: output 1440p, display 4K) */
+    int rc = modetab_write(pid, filled, w, h);
+    if (rc) { fprintf(g_log, "1440p nativo: escrita da tabela falhou (rc=%d), desfeita: saida 1440p sem ela\n", rc); nat = 0; }
+    else fprintf(g_log, "1440p nativo: tabela de modos de video 2560x1440 (constante; ja preenchidas: SDR %s, HDR %s)\n",
+                 filled[0] ? "sim" : "nao", filled[1] ? "sim" : "nao");
+    g_nativo = nat;
+  }
+#endif
   if (cb) {   /* mov ecx,[rax+0x608] / mov edx,[rax+0x60c] -> mov ecx,w / mov edx,h; its two "override size" cmovne -> nop */
     uint8_t pa[6] = {0xb9, 0, 0, 0, 0, 0x90}, pb[6] = {0xba, 0, 0, 0, 0, 0x90}; memcpy(pa + 1, &w, 4); memcpy(pb + 1, &h, 4);
     int rc = write_code(pid, BASE + 0x64fe33f, pa, 6) | write_code(pid, BASE + 0x64fe352, pb, 6) |
              write_code(pid, BASE + 0x64fe368, NOP7, 7) | write_code(pid, BASE + 0x64fe375, NOP7, 7);
     fprintf(g_log, "saida 1440p: callback de tamanho rc=%d\n", rc);
   }
+#ifdef NATIVO_DEFAULT
+  fprintf(g_log, "saida 1440p: swapchain 2560x1440 (sites publicados por HSgod), callback %s, %s\n", cb ? "2560x1440" : "como vem",
+          g_nativo ? "nativo (tela 1440p)" : "tela 4K");
+#else
   fprintf(g_log, "saida 1440p: swapchain 2560x1440 (sites publicados por HSgod), callback %s\n", cb ? "2560x1440" : "como vem");
+#endif
   return 1440;
 }
 /* com o processo congelado: 1 = aplicado, 0 = ainda nao carregado (tentar de novo), <0 = desistir */
@@ -298,6 +360,13 @@ int main(void) {
     else fprintf(g_log, "vignette: como o jogo vem (no_vignette=0)\n");
     if (read_native_gfx()) fprintf(g_log, "graficos: como o jogo vem (gfx_leve=1 no config liga sombras e volumetricos leves)\n");
     else apply_fix_group(pid, GFX_FIX, 3, "graficos (sombras, volumetricos)");
+#ifdef NATIVO_DEFAULT
+    if (g_saida == 1440 && g_nativo) {   /* native 1440p: res_1440 = % of the 2560x1440 output, 50..100, default 100 (native) */
+      int p = read_cfg("res_1440", 100); if (p < 50 || p > 100) p = 100;
+      build_res_fix(p); fprintf(g_log, "resolucao interna (1440p nativo): %d%% = %dx%d (res_1440)\n", p, 2560 * p / 100, 1440 * p / 100);
+      apply_fix_group(pid, &g_res_fix, 1, "resolucao interna (TAA2U)");
+    } else
+#endif
     if (g_saida == 1440) {   /* 1440p swapchain: the scene scale stays the game's 2/3 (2560x1440) unless res_1440 asks lower */
       int p = read_cfg("res_1440", 67);
       if (p >= 50 && p < 67) { build_res_fix(p); fprintf(g_log, "resolucao interna (saida 1440p): %d%% (res_1440)\n", p);
@@ -310,7 +379,13 @@ int main(void) {
     }
     if (frozen) kill(pid, SIGCONT); }
   fclose(g_log);
+#ifdef NATIVO_DEFAULT
+  notify(r != 1 ? "LPZ Framegen: not applied, see heap.txt" : g_saida == 1440 ? (g_nativo ? "LPZ Framegen: third buffer + 128 MB pool ready, native 1440p"
+                                                                                                     : "LPZ Framegen: third buffer + 128 MB pool ready, 1440p output")
+                                                                                 : "LPZ Framegen: third buffer + 128 MB pool ready");
+#else
   notify(r != 1 ? "LPZ Framegen: not applied, see heap.txt" : g_saida == 1440 ? "LPZ Framegen: third buffer + 128 MB pool ready, 1440p output"
                                                                                  : "LPZ Framegen: third buffer + 128 MB pool ready");
+#endif
   return r == 1 ? 0 : 1;
 }

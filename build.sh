@@ -20,6 +20,8 @@
 #     -DDEV_AUTOCAP   the same burst by itself, 90 s after frame gen starts
 #     -DDEV_CYCLE     cycle Sharp / Performance / Balanced every 30 s and tag the GPU log lines (tools/lpzcheck.py)
 #   BOOT3_CFLAGS=...  flags for boot3 (default -DWAIT_FOREVER; empty = as in the v1.1.1 release)
+#   NATIVO=0|1        build native 1440p (boot3 patches the video-out mode table when the config has saida=1440; the
+#                     value is the default for "nativo=" in the config). Unset: neither boot3 nor the injector has it.
 #   OUT=dir           output folder (default build/)
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,6 +38,11 @@ fi
 PY="${PYTHON:?no working Python 3 found (set PYTHON)}"
 LPZ_VERSION="${LPZ_VERSION:-$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo unknown)}"
 EXTRA_CFLAGS="${EXTRA_CFLAGS:-}"
+NATIVO_B3=()
+if [ -n "${NATIVO:-}" ]; then
+  case "$NATIVO" in 0|1) ;; *) echo "NATIVO must be 0 or 1"; exit 1;; esac
+  EXTRA_CFLAGS="$EXTRA_CFLAGS -DLPZ_NATIVO"; NATIVO_B3=(-DNATIVO_DEFAULT=$NATIVO)
+fi
 for t in clang ld.lld llvm-objcopy llvm-nm; do command -v $t >/dev/null || { echo "missing: $t (set LLVM_BIN)"; exit 1; }; done
 echo "LPZ build $LPZ_VERSION  ($(clang --version | head -1))"
 
@@ -85,7 +92,7 @@ grep -q BLOB_PAD_OFF blob_off.h
 #    BOOT3_CFLAGS= (empty) reproduces the release.
 cd "$ROOT/source/boot3"
 CLANG=clang OBJCOPY=llvm-objcopy "$PY" -I -B mkcave3.py > /dev/null      # third-buffer routine -> cave.h
-"${PS5CC[@]}" -DLPZ_VERSION="\"$LPZ_VERSION\"" ${BOOT3_CFLAGS--DWAIT_FOREVER} -o "$OUT/lpz_boot3.elf" main.c "${PS5LIBS[@]}"
+"${PS5CC[@]}" -DLPZ_VERSION="\"$LPZ_VERSION\"" ${BOOT3_CFLAGS--DWAIT_FOREVER} ${NATIVO_B3[@]+"${NATIVO_B3[@]}"} -o "$OUT/lpz_boot3.elf" main.c "${PS5LIBS[@]}"
 
 # 6. launcher, embedding the two payloads -> the single release elf
 cd "$ROOT/source/auto"

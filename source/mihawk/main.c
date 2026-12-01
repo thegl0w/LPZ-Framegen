@@ -571,6 +571,12 @@ static void space_report(FILE *f, struct mh_state *s) {
 /* procura na memoria do jogo os descritores (T#) das texturas de vetores de movimento (16_16_FLOAT) e de
  * profundidade (32_FLOAT, arranjo Z) do tamanho de tela; fica com a mais referenciada de cada */
 static uint64_t g_dp_good;   /* profundidade que ja mostrou conteudo com o jogo rodando: TRAVADA (nunca mais troca) */
+#ifdef LPZ_NATIVO
+/* native 1440p (boot3 nativo=1: the video-out mode table says 2560x1440): post/UI and the HUD layer are 2560x1440, not 4K,
+ * so the HUD-layer candidates are output-sized. Without it (1440p swapchain, 4K display) they stay 4K. Build flag
+ * LPZ_NATIVO (build.sh NATIVO=0|1); without it the injector is the 1440p-output-only one. */
+static int g_native;
+#endif
 #define DP_KNOWN 0x105e820000ULL   /* a profundidade do jogo dirigindo (mesmo endereco em todas as sessoes; a outra e a do menu) */
 struct ext_c { uint64_t base; uint32_t fmt, sw, w, h, n, d[8]; };
 static int ext_scan(pid_t pid, FILE *f) {
@@ -646,7 +652,12 @@ static int ext_scan(pid_t pid, FILE *f) {
   for (int e = 2; e < 6; e++) {
     int bj = -1;
     for (int j = 0; j < nc; j++) {
+#ifdef LPZ_NATIVO
+      if (!(c[j].fmt == 56 || (e > 2 && (c[j].fmt == 50 || c[j].fmt == 36 || c[j].fmt == 71))) ||
+          c[j].w != (g_native ? g_out_w : 3840u) || c[j].h != (g_native ? g_out_h : 2160u)) continue;   /* a 1a (camada do HUD) e RGBA8 */
+#else
       if (!(c[j].fmt == 56 || (e > 2 && (c[j].fmt == 50 || c[j].fmt == 36 || c[j].fmt == 71))) || c[j].w != 3840 || c[j].h != 2160) continue;   /* a 1a (camada do HUD) e RGBA8 */
+#endif
       if (c[j].base == g_game[0] || c[j].base == g_game[1] || c[j].base == g_gen) continue;
       int used = 0; for (int q = 2; q < e; q++) if (g_ext_addr[q] == c[j].base) used = 1;
       if (!used && (bj < 0 || c[j].n > c[bj].n)) bj = j;
@@ -803,6 +814,11 @@ static void enforce_needs(pid_t pid, FILE *f, uint64_t calls) {
   float fv = RES_VAL[g_res_boot] / 100.0f;
   uint8_t want[18]; want[0] = 0xb8; memcpy(want + 1, &fv, 4); memcpy(want + 5, RES_TAIL, 13);
   /* 1440p swapchain: boot3 used res_1440 (67 = the game's own 2/3, left unpatched; never above: run a crashed at 0.67) */
+#ifdef LPZ_NATIVO
+  /* native 1440p (mode table patched): res_1440 is % of the 1440p output, 50..100, always patched (100 = native) */
+  if (lp_out_1440() && g_native) { fv = res1440n_pct() / 100.0f; memcpy(want + 1, &fv, 4); }
+  else
+#endif
   if (lp_out_1440()) { if (res1440_pct() >= 67) memcpy(want, RES_ORIG, 18); else { fv = res1440_pct() / 100.0f; memcpy(want + 1, &fv, 4); } }
   uint8_t cur[18]; int fix_mb[2] = {0, 0}, fix_res = 0;
   for (int i = 0; i < 2; i++) if (!kernel_proc_copyout(pid, BASE + MB_RVA[i], cur, 6) && !memcmp(cur, MB_ORIG, 6)) fix_mb[i] = 1;
@@ -875,7 +891,14 @@ int main(void) {
   { uint32_t ow = 0, oh = 0;
     if (kernel_proc_copyout(pid, BASE + 0xe7bba84, &ow, 4) || kernel_proc_copyout(pid, BASE + 0xe7bba88, &oh, 4)) ow = oh = 0;
     fprintf(f, "saida do jogo (swapchain): %ux%u\n", ow, oh);
+#ifdef LPZ_NATIVO
+    if (ow == 2560 && oh == 1440) { lp_set_output(ow, oh); fprintf(f, "saida 1440p: pipes de 2560x1440 (MihawkGen + Guard, captura)\n");
+      uint32_t mt[2] = {0, 0};   /* boot3 nativo=1: the video-out mode table constant {3840,2160} became {2560,1440} */
+      g_native = !kernel_proc_copyout(pid, BASE + 0x9aaacc0, mt, 8) && mt[0] == 2560 && mt[1] == 1440;
+      fprintf(f, "tabela de modos de video: %ux%u (%s)\n", mt[0], mt[1], g_native ? "1440p nativo: HUD e pos em 2560x1440" : "tela 4K: HUD e pos em 4K"); }
+#else
     if (ow == 2560 && oh == 1440) { lp_set_output(ow, oh); fprintf(f, "saida 1440p: pipes de 2560x1440 (MihawkGen + Guard, captura)\n"); }
+#endif
     else if (ow && !(ow == 3840 && oh == 2160)) {
       char m[120]; snprintf(m, sizeof m, "LPZ Framegen: game output %ux%u is not supported (4K or 1440p only) - frame gen off", ow, oh);
       fprintf(f, "%s\n", m); fclose(f); notify(m); return 1;

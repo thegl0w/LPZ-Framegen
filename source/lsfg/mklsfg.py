@@ -330,9 +330,11 @@ if HYB:    # depois do generate do Lossless: so as bordas de profundidade sao re
     # (30/11) capturas iguais nos dois modos com Guard: gerado inteiro + recorte de BAIXO/CENTRO da tela (a legenda), reduzido 2x:
     # gerado, atual, anterior e a camada do HUD (alfa no vermelho) + vetores
     REC = ((GAME_GEN, 0, 0, 6, 0), (GAME_GEN, 1600, 500, 1, 0), (GAME_CUR, 1600, 500, 1, 0), (GAME_GEN, 1280, 1440, 2, 0), (-22, 1280, 1440, 2, 3), (-21, 0, 0, 4, 2))   # centro (personagem) em resolucao cheia + baixo/centro (legenda)
-    # 1440p: the same 6 captures (640x360 each): whole frame / 4, centre crop, bottom-centre / 2 and the 4K HUD layer over the
-    # same screen area (/3), depth / 4 (2560x1440 scene)
-    if OUT1440: REC = ((GAME_GEN, 0, 0, 4, 0), (GAME_GEN, 960, 333, 1, 0), (GAME_CUR, 960, 333, 1, 0), (GAME_GEN, 640, 720, 2, 0), (-22, 960, 1080, 3, 3), (-21, 0, 0, 4, 2))
+    # 1440p: the same 6 captures (640x360 each): whole frame / 4, centre crop, bottom-centre / 2, the HUD layer, depth / 4.
+    # The HUD layer whole / 4 from its top-left: at native 1440p (boot3 nativo=1) it is 2560x1440, over the whole frame
+    # capture (it shows whether the injector picked the HUD layer or a scene texture of the same size); with a 4K display it
+    # is 4K, this shows its top-left 2560x1440.
+    if OUT1440: REC = ((GAME_GEN, 0, 0, 4, 0), (GAME_GEN, 960, 333, 1, 0), (GAME_CUR, 960, 333, 1, 0), (GAME_GEN, 640, 720, 2, 0), (-22, 0, 0, 4, 3), (-21, 0, 0, 4, 2))
     for ref, x0, y0, st, md in REC:
         CAP.append(IMG(640, 360, lin=True))
         passes.append(dict(k=K('reccol'), gx=cd(640, 8), gy=cd(360, 8), binds=[T(ref), S(CAP[-1])], mode=2, push=[x0 | (y0 << 16) | (md << 28) | (1 << 31), st], cap=1))

@@ -109,7 +109,15 @@ static int g_modo_saved = 0, g_fluxo_saved = 0;        /* modo/fluxo gravados: s
 /* 1440p output (boot3 reads them at game start; the injector only keeps them in the file and follows res_1440):
  * saida=1440 (default 0: the game's 4K), res_1440 = scene scale at 1440p in % of the 4K setup (50..66; 67 or absent =
  * the game's stock 2/3, never above), saida_cb=0 leaves the render-size callback stock. -1 = not in the file */
+#ifdef LPZ_NATIVO
+/* (native build) nativo=1 also patches the video-out mode table (native 1440p: the game sees a 1440p display); res_1440
+ * then = % of the 2560x1440 output (50..100, default 100); saida_cb default: stock with nativo. saida=0 is kept in the file
+ * too (the test builds default to saida=1440: dropping it would turn 1440p back on at the next start) */
+static int g_saida = -1, g_nativo = -1, g_res1440 = -1, g_saida_cb = -1;
+static int res1440n_pct(void) { return g_res1440 >= 50 && g_res1440 <= 100 ? g_res1440 : 100; }   /* native: always patched */
+#else
 static int g_saida = 0, g_res1440 = -1, g_saida_cb = -1;
+#endif
 static int res1440_pct(void) { return g_res1440 >= 50 && g_res1440 < 67 ? g_res1440 : 67; }   /* 67 = stock 2/3 (no patch) */
 
 #define CFG_PATH "/data/lpz/config.txt"
@@ -145,6 +153,9 @@ static void settings_load(void) {
       if (cfg_int(l, "motion_blur", &v) && v >= 0 && v < 4) { g_set.blur = v; have_blur = 1; }
       if (cfg_int(l, "preset_v3", &v) && v >= 0 && v < NPRESET) { g_set.preset = v; have_preset = 1; }   /* (a chave antiga "preset" tinha outra numeracao: ignorada) */
       if (cfg_int(l, "saida", &v)) g_saida = v;
+#ifdef LPZ_NATIVO
+      if (cfg_int(l, "nativo", &v)) g_nativo = v != 0;
+#endif
       if (cfg_int(l, "res_1440", &v)) g_res1440 = v;
       if (cfg_int(l, "saida_cb", &v)) g_saida_cb = v != 0;
     }
@@ -165,7 +176,12 @@ static void settings_save(void) {
   if (c) {
     fprintf(c, "frame_gen=%d\npreset_v3=%d\nguard_fx=%d\nmotion_blur=%d\nmodo=%s\nres_pct=%d\ngfx_leve=%d\nnitidez=%d\nfila_max=%d\nfps_na_tela=%d\natalho_menu=%d\natalho_fg=%d\nfluxo=%d\nlista_ib=%d\nvg_etapa=%d\nhdr_mode=%d\nhdr_guard=%d\nno_vignette=%d\n",
             g_set.fg, g_set.preset, g_set.fx, g_set.blur, MODO_CFG[g_modo_saved], RES_VAL[g_set.res], !g_set.gfx, g_set.sharp, g_set.fila, g_set.fps, g_set.c_menu, g_set.c_fg, g_fluxo_saved, g_ib, g_vg_stage, g_hdr_opt, g_hdr_guard, g_no_vig);
+#ifdef LPZ_NATIVO
+    if (g_saida >= 0) fprintf(c, "saida=%d\n", g_saida);         /* 1440p output keys: kept as the file had them */
+    if (g_nativo >= 0) fprintf(c, "nativo=%d\n", g_nativo);
+#else
     if (g_saida) fprintf(c, "saida=%d\n", g_saida);              /* 1440p output keys: kept as the file had them */
+#endif
     if (g_res1440 >= 0) fprintf(c, "res_1440=%d\n", g_res1440);
     if (g_saida_cb >= 0) fprintf(c, "saida_cb=%d\n", g_saida_cb);
     fclose(c);
