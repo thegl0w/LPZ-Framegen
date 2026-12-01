@@ -434,10 +434,16 @@ static int ext_scan(pid_t pid, FILE *f);
 static uint32_t g_ext_cnt[2];
 static int ext_ready(void) { return g_ext_addr[0] && g_ext_addr[1] && g_ext_cnt[0] >= 30 && g_ext_cnt[1] >= 60; }
 /* the game textures must fit the pipe's own vector/depth buffers: the vg_* shaders index them as y * EW + x, so a larger
- * texture would write past them. The 60% pipes (LH50, LG50, MG = Balanced) size them for 2304x1296; the rest for 67% */
-static int ext_fits(const struct lp_pipe *p) {
+ * texture would write past them. The 60% pipes (LH50, LG50, MG = Balanced) size them for 2304x1296; the rest for 67%.
+ * MG1440 (1440p swapchain) for the game's stock 2/3 scene, 2560x1440. ext_max: the size a pipe takes (the loading
+ * screen's provisional texture is 16 lines taller: it may be uploaded, frame gen then waits until the real one fits) */
+static void ext_max(const struct lp_pipe *p, uint32_t *w, uint32_t *h) {
   int p60 = p == &LH50 || p == &LG50 || p == &MG;
-  return g_ext_w[0] <= (p60 ? 2304u : 2580u) && g_ext_h[0] <= (p60 ? 1296u : 1452u);
+  *w = p == &MG1440 ? 2560u : p60 ? 2304u : 2580u; *h = p == &MG1440 ? 1440u : p60 ? 1296u : 1452u;
+}
+static int ext_fits(const struct lp_pipe *p) {
+  uint32_t mw, mh; ext_max(p, &mw, &mh);
+  return g_ext_w[0] <= mw && g_ext_h[0] <= mh;
 }
 static int lsfg_upload(pid_t pid, FILE *f, struct mh_state *s) {
   g_va = s->va; g_lp = LP_PIPES[s->pipe_kind - 1];
@@ -447,7 +453,8 @@ static int lsfg_upload(pid_t pid, FILE *f, struct mh_state *s) {
     g_vg_hold = 1; fprintf(f, "vetores do jogo: esperando o jogo carregar (vetores %u, profundidade %u referencias)\n", g_ext_cnt[0], g_ext_cnt[1]);
     notify("LPZ Framegen: waiting for the game to load");
   }
-  if (g_lp->need_ext && (!g_ext_addr[0] || !g_ext_addr[1] || g_ext_w[0] > ((g_lp == &LH50 || g_lp == &LG50 || g_lp == &MG) ? 2304u : 2580u) || g_ext_h[0] > ((g_lp == &LH50 || g_lp == &LG50 || g_lp == &MG) ? 1312u : 1452u))) {   /* 1312: a textura provisoria da tela de carregamento em 60% (2304x1312, issue #11) */
+  uint32_t emw, emh; ext_max(g_lp, &emw, &emh); if (emh != 1452u) emh += 16;
+  if (g_lp->need_ext && (!g_ext_addr[0] || !g_ext_addr[1] || g_ext_w[0] > emw || g_ext_h[0] > emh)) {   /* +16: a textura provisoria da tela de carregamento em 60% (2304x1312, issue #11) */
     fprintf(f, "vetores do jogo: texturas fora do previsto (%ux%u)\n", g_ext_w[0], g_ext_h[0]);
     remove("/data/lpz/modo_em_teste");   /* recusa de proposito: nao e queda (a protecao nao deve trocar de modo) */
     return 0; }
@@ -491,6 +498,10 @@ static int lsfg_upload(pid_t pid, FILE *f, struct mh_state *s) {
 }
 static int pipe_upload(pid_t pid, FILE *f, struct mh_state *s) {
   g_vg_hold = 0;
+  if (!lp_out_ok(s->pipe_kind)) {   /* 1440p swapchain: only MihawkGen + Guard and the capture mode have pipes for it */
+    fprintf(f, "modo %u sem pipe para a saida %ux%u: recusado\n", s->pipe_kind, g_out_w, g_out_h);
+    notify("LPZ Framegen: at 1440p output only MihawkGen + Guard runs - pick it in the menu"); return 0;
+  }
   if (s->pipe_kind >= 1 && s->pipe_kind <= LP_NPIPES) return lsfg_upload(pid, f, s);
   int ok = 0;
   uint8_t *code = malloc(sizeof MP_CODE), *tables = calloc(1, 0x20000), *streams = calloc(1, 5 * MH_STREAM_SLOT);
@@ -705,8 +716,9 @@ static int cap_once(pid_t pid, FILE *f, struct mh_state *s, const char *pre, int
   static const char *nome3[8] = {"anterior", "atual", "gerado", "gerado_zoom", "profundidade", "vetores", "x", "x"};
   static const char *nome1[8] = {"anterior", "atual", "vetores", "profundidade", "prof_anterior", "x", "x", "x"};
   static const char *nome5[8] = {"gerado", "zoom_gerado", "zoom_atual", "legenda_gerado", "hud", "profundidade", "x", "x"};
-  const char *const *nome = lp == &LPCAP ? nome1 : (lp == &MG || lp == &LG50) ? nome5 : (lp == &VGP || lp == &LH50) ? nome2 : nome0;
-  uint8_t *b = malloc(2304 * 1296 * 4); if (!b) return 0;
+  const char *const *nome = IS_LPCAP(lp) ? nome1 : (IS_MG(lp) || lp == &LG50) ? nome5 : (lp == &VGP || lp == &LH50) ? nome2 : nome0;
+  size_t bmax = 0; for (int j = 0; j < 8; j++) if (lp->cap_img[j]) { size_t n = (size_t)lp->images[lp->cap_img[j]].w * lp->images[lp->cap_img[j]].h * 4; if (n > bmax) bmax = n; }
+  uint8_t *b = malloc(bmax ? bmax : 4); if (!b) return 0;   /* the largest capture (1440p capture mode: 2560x1440 vectors/depth) */
   for (int j = 0; j < 8; j++) {
     if (!lp->cap_img[j]) continue;
     uint64_t a = s->va + lp->off_images + lp->images[lp->cap_img[j]].off;
@@ -790,6 +802,8 @@ static void enforce_needs(pid_t pid, FILE *f, uint64_t calls) {
   static const uint8_t RES_TAIL[13] = {0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0x89, 0x87, 0x94, 0x00, 0x00, 0x00, 0xc3};
   float fv = RES_VAL[g_res_boot] / 100.0f;
   uint8_t want[18]; want[0] = 0xb8; memcpy(want + 1, &fv, 4); memcpy(want + 5, RES_TAIL, 13);
+  /* 1440p swapchain: boot3 used res_1440 (67 = the game's own 2/3, left unpatched; never above: run a crashed at 0.67) */
+  if (lp_out_1440()) { if (res1440_pct() >= 67) memcpy(want, RES_ORIG, 18); else { fv = res1440_pct() / 100.0f; memcpy(want + 1, &fv, 4); } }
   uint8_t cur[18]; int fix_mb[2] = {0, 0}, fix_res = 0;
   for (int i = 0; i < 2; i++) if (!kernel_proc_copyout(pid, BASE + MB_RVA[i], cur, 6) && !memcmp(cur, MB_ORIG, 6)) fix_mb[i] = 1;
   if (!kernel_proc_copyout(pid, BASE + 0x62eadc0u, cur, 18) && memcmp(cur, want, 18) &&
@@ -854,6 +868,18 @@ int main(void) {
   if (pid < 0) { fclose(f); notify("LPZ Framegen: open the game first"); return 1; }
   uint8_t cur[5]; kernel_proc_copyout(pid, HOOK, cur, 5);
   if (memcmp(cur, ORIG, 5)) { fprintf(f, "gancho ocupado\n"); fclose(f); notify("LPZ Framegen: hook already in use"); return 1; }
+  /* output size = the game's swapchain: CSettingsManager::ApplySettings copies it into these globals before the video-out
+   * init (the launcher starts us after the display buffers are registered). boot3 saida=1440 makes it 2560x1440: the
+   * 1440p pipes then replace the 4K ones. Another known size (1080p from another mod) has no pipes: our 4K passes would
+   * write past its buffers, so frame gen stays off. 0 (not read) keeps the 4K behaviour of earlier versions. */
+  { uint32_t ow = 0, oh = 0;
+    if (kernel_proc_copyout(pid, BASE + 0xe7bba84, &ow, 4) || kernel_proc_copyout(pid, BASE + 0xe7bba88, &oh, 4)) ow = oh = 0;
+    fprintf(f, "saida do jogo (swapchain): %ux%u\n", ow, oh);
+    if (ow == 2560 && oh == 1440) { lp_set_output(ow, oh); fprintf(f, "saida 1440p: pipes de 2560x1440 (MihawkGen + Guard, captura)\n"); }
+    else if (ow && !(ow == 3840 && oh == 2160)) {
+      char m[120]; snprintf(m, sizeof m, "LPZ Framegen: game output %ux%u is not supported (4K or 1440p only) - frame gen off", ow, oh);
+      fprintf(f, "%s\n", m); fclose(f); notify(m); return 1;
+    } }
   struct mh_state s; memset(&s, 0, sizeof s);
   s.fn_dmsize  = sym(pid, "libkernel.sprx", "sceKernelGetDirectMemorySize");
   s.fn_alloc   = sym(pid, "libkernel.sprx", "sceKernelAllocateDirectMemory");
@@ -1039,6 +1065,12 @@ int main(void) {
       }
       report_done:;
       RD(); ov_update(pid, &s);
+      if (s.stage == 5 && want_kind() != s.pipe_kind && !g_menu_open && !lp_out_ok(want_kind())) {   /* 1440p: no pipe for that mode */
+        static const int K2M0[] = {0, 1, 1, 1, 2, 4, 3, 5, 6, 7};
+        fprintf(f, "modo %u sem pipe para a saida %ux%u: fica o modo %u\n", want_kind(), g_out_w, g_out_h, s.pipe_kind);
+        g_set.modo = s.pipe_kind <= 9 ? K2M0[s.pipe_kind] : 7;
+        snprintf(g_msg, sizeof g_msg, "  Not at 1440p output: %s", MODO_NAME[g_set.modo]); ui_push(pid);
+      }
       if (s.stage == 5 && want_kind() != s.pipe_kind && !g_menu_open) {   /* so depois de fechar o menu: nada de modos no caminho */
         guard_set(want_kind());   /* troca de modo pelo menu: desmonta e monta o outro */
         uint32_t old_kind = s.pipe_kind; int r = pipe_switch(pid, f, &s, want_kind());

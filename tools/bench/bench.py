@@ -33,7 +33,7 @@ def tool(name, env, default):
     return p
 
 
-def compile_all(out, sets):
+def compile_all(out, sets, defs=()):
     """vg shaders + bench shaders -> SPIR-V. vg_fill gets one module per (STEP, FG) like vg/compile.sh."""
     glslang = tool('glslangValidator', 'GLSLANG', r'C:\VulkanSDK\1.4.363.1\Bin\glslangValidator.exe')
     src = os.path.join(out, 'src'); os.makedirs(src, exist_ok=True)
@@ -53,7 +53,7 @@ def compile_all(out, sets):
     for f, t in texts.items():
         p = os.path.join(src, f); open(p, 'w', encoding='utf-8', newline='\n').write(t)
         o = os.path.join(out, f.replace('.comp', '.spv'))
-        r = subprocess.run([glslang, '-V', '--target-env', 'vulkan1.1', p, '-o', o], capture_output=True, text=True)
+        r = subprocess.run([glslang, '-V', '--target-env', 'vulkan1.1'] + list(defs) + [p, '-o', o], capture_output=True, text=True)   # defs: -DOUT_W=2560 ... (mgbench --output 1440)
         if r.returncode: sys.exit('glslang %s:\n%s%s' % (f, r.stdout, r.stderr))
         spv[f[:-5]] = o
     return spv

@@ -13,21 +13,25 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(os.pat
 SET = ['cap1/cap3_', 'cap2/cap3_', 'cap3/cap5_', 'cap4/cap5_', 'cap5/cap2_', 'cap5/cap5_']
 
 
-def run(cap, fx, out):
-    r = subprocess.run([sys.executable, '-B', os.path.join(HERE, 'mgbench.py'), '--capture', cap, '--out', out, '--fx', str(fx)],
+def run(cap, fx, out, output=2160):
+    r = subprocess.run([sys.executable, '-B', os.path.join(HERE, 'mgbench.py'), '--capture', cap, '--out', out, '--fx', str(fx), '--output', str(output)],
                        capture_output=True, text=True)
     if r.returncode: raise SystemExit('mgbench failed on %s fx %d:\n%s' % (cap, fx, r.stdout[-2000:] + r.stderr[-2000:]))
-    m = re.search(r'network\+Guard\s+([\d.]+)', r.stdout)
+    m = re.search(r'network\+Guard\s+([\d.]+)', r.stdout); tm = re.search(r'all passes ([\d.]+) ms', r.stdout)
     vk = subprocess.run([os.path.join(ROOT, 'build', 'vkrun.exe'), os.path.join(out, 'job.txt')], capture_output=True, text=True).stdout
     g = [float(l.split()[-2]) for l in vk.splitlines() if 'vg_guard' in l and l.startswith('pass')]
+    # the passes the console runs per generated frame (network, RCAS, the Guard chain): not the bench's own colour upscale,
+    # input depth copies (vg_savedp) and side-by-side views
+    fg = sum(float(l.split()[-2]) for l in vk.splitlines() if l.startswith('pass') and not any(x in l for x in ('up.spv', 'sbs.spv', 'blend.spv', 'vg_savedp')))
     h = hashlib.sha256(open(os.path.join(out, 'gen.bin'), 'rb').read()).hexdigest()[:16]
-    return dict(hash=h, bright=float(m.group(1)) if m else None, guard_ms=g[0] if g else None)
+    return dict(hash=h, bright=float(m.group(1)) if m else None, guard_ms=g[0] if g else None, total_ms=float(tm.group(1)) if tm else None, fg_ms=fg)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--captures', required=True); ap.add_argument('--golden', required=True)
     ap.add_argument('--update', action='store_true'); ap.add_argument('--fx', default='49,23,67')
+    ap.add_argument('--output', type=int, default=2160, choices=(2160, 1440), help='1440: the 1440p-swapchain pipe (use its own golden file)')
     ap.add_argument('--out', default=os.path.join(ROOT, 'build', 'regress'))
     a = ap.parse_args()
     gold = json.load(open(a.golden)) if os.path.exists(a.golden) else {}
@@ -36,12 +40,12 @@ def main():
         cap = os.path.join(a.captures, c)
         if not os.path.exists(cap + 'atual.rgba'): print('skip %s (missing)' % c); continue
         for fx in (int(x) for x in a.fx.split(',')):
-            k = '%s fx%d' % (c, fx); r = run(cap, fx, os.path.join(a.out, k.replace('/', '-').replace(' ', '-')))
+            k = '%s fx%d' % (c, fx); r = run(cap, fx, os.path.join(a.out, k.replace('/', '-').replace(' ', '-') + ('-1440' if a.output == 1440 else '')), a.output)
             cur[k] = r; g = gold.get(k)
             if g is None: st = 'new'
             elif g['hash'] == r['hash']: st = 'same'
             else: st = 'CHANGED (brightness %+.2f)' % ((r['bright'] or 0) - (g['bright'] or 0)); changed += 1
-            print('%-22s %-34s Guard %5s ms  %s' % (k, st, '%.2f' % r['guard_ms'] if r['guard_ms'] else '-', r['hash']))
+            print('%-22s %-34s Guard %5s ms  frame gen %5.2f ms  %s' % (k, st, '%.2f' % r['guard_ms'] if r['guard_ms'] else '-', r['fg_ms'], r['hash']))
     if a.update:
         json.dump(cur, open(a.golden, 'w'), indent=1); print('golden written: %s (%d entries)' % (a.golden, len(cur)))
     else:

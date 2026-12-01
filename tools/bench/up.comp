@@ -1,12 +1,16 @@
 #version 450
 // LPZ Framegen bench - upscale a capture's colour (1600x900 inside a 1600x1000 image) to 4K, bilinear.
+#ifndef OUT_W   // output size (the bench's --output 1440 compiles with -DOUT_W=2560 -DOUT_H=1440)
+#define OUT_W 3840
+#define OUT_H 2160
+#endif
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler samp;
 layout(binding = 1) uniform texture2D src;
 layout(binding = 2, rgba8) uniform writeonly image2D dst;
 void main() {
 	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-	if (p.x >= 3840 || p.y >= 2160) return;
-	vec2 uv = (vec2(p) + 0.5) / vec2(3840.0, 2160.0) * vec2(1.0, 900.0 / 1000.0);
+	if (p.x >= OUT_W || p.y >= OUT_H) return;
+	vec2 uv = (vec2(p) + 0.5) / vec2(float(OUT_W), float(OUT_H)) * vec2(1.0, 900.0 / 1000.0);
 	imageStore(dst, p, vec4(textureLod(sampler2D(src, samp), uv, 0.0).rgb, 1.0));
 }

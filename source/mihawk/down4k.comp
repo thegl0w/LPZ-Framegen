@@ -1,10 +1,15 @@
 #version 450
 // LPZ Framegen: quadro 4K do jogo reduzido para 1600x900 (vizinho mais proximo), para a bancada no PC.
+// (-DOUT_W=2560 -DOUT_H=1440: from a 1440p swapchain)
+#ifndef OUT_W   // output (the game's display buffers); -DOUT_W=2560 -DOUT_H=1440 for a 1440p swapchain
+#define OUT_W 3840
+#define OUT_H 2160
+#endif
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, rgba8) uniform readonly image2D src;
 layout(binding = 1, rgba8) uniform writeonly image2D dst;
 void main() {
 	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
 	if (p.x >= 1600 || p.y >= 900) return;
-	imageStore(dst, p, imageLoad(src, ivec2(p.x * 12 / 5, p.y * 12 / 5)));
+	imageStore(dst, p, imageLoad(src, ivec2(p.x * (OUT_W / 320) / 5, p.y * (OUT_W / 320) / 5)));
 }

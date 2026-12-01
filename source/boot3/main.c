@@ -83,6 +83,52 @@ static int write_code(pid_t pid, intptr_t addr, const void *buf, size_t len) {
   kernel_mprotect(pid, pg, n, old);
   return rc;
 }
+/* 1440p OUTPUT ("saida=1440" in the LPZ config; default off = the game's 4K). The game's swapchain becomes 2560x1440: the
+ * three loads of the settings' width/height in CSettingsManager::ApplySettings become immediates. Sites as published by
+ * HSgod (github.com/HSgod/ps5-fpsunlocker-gta6, output_res); no code from that project, these bytes are our own.
+ * Console run "c, round 3" (2026-12-01, exp-1440): with the render-size callback also forced to 2560x1440 (it changed
+ * nothing visible; "saida_cb=0" leaves it stock) and the game's own 2/3 scene scale, stable: swapchain 2560x1440, scene
+ * 2560x1440, post/UI still 3840x2160 (the game scales down to the swapchain itself). A scale above 2/3 crashes (0.67 at
+ * run a): res_1440 (50..66, default 67 = stock 2/3) sets it. The injector reads the swapchain size and runs its 1440p pipes. */
+static int g_saida;   /* 1440 once applied */
+static int read_cfg(const char *key, int def) {
+  int v = def; size_t n = strlen(key); FILE *c = fopen("/data/lpz/config.txt", "r");
+  if (c) { char l[128]; while (fgets(l, sizeof l, c)) if (!strncmp(l, key, n) && l[n] == '=') v = atoi(l + n + 1); fclose(c); }
+  return v;
+}
+static int read_saida(void) { return read_cfg("saida", 0); }
+static int apply_saida(pid_t pid) {   /* frozen, before the swapchain exists: 1440 = applied, 0 = left 4K */
+  static const uint32_t OUT_RVA[3] = {0x3f73db4u, 0x3f73dc9u, 0x3f73dd7u};   /* mov eax,[rbx+0xe10] / mov eax,[rbx+0xe14] / mov ecx,[rbx+0xe14] */
+  static const uint8_t OUT_ORIG[3][6] = {{0x8b, 0x83, 0x10, 0x0e, 0, 0}, {0x8b, 0x83, 0x14, 0x0e, 0, 0}, {0x8b, 0x8b, 0x14, 0x0e, 0, 0}};
+  static const uint8_t S1[6] = {0x8b, 0x88, 0x08, 0x06, 0, 0}, S2[6] = {0x8b, 0x90, 0x0c, 0x06, 0, 0};   /* render-size callback */
+  static const uint8_t C1[7] = {0x0f, 0x45, 0x88, 0xf0, 0x05, 0, 0}, C2[7] = {0x0f, 0x45, 0x90, 0xf4, 0x05, 0, 0};
+  static const uint8_t NOP7[7] = {0x0f, 0x1f, 0x80, 0, 0, 0, 0};
+  const uint32_t w = 2560, h = 1440; int cb = read_cfg("saida_cb", 1) != 0;
+  for (int i = 0; i < 3; i++) {
+    uint8_t c6[6]; if (kernel_proc_copyout(pid, BASE + OUT_RVA[i], c6, 6) || memcmp(c6, OUT_ORIG[i], 6)) { fprintf(g_log, "saida 1440p: local %d diferente, saida 4K\n", i); return 0; }
+  }
+  if (cb) {
+    uint8_t a[6], b[6], c[7], d[7];
+    if (kernel_proc_copyout(pid, BASE + 0x64fe33f, a, 6) || kernel_proc_copyout(pid, BASE + 0x64fe352, b, 6) ||
+        kernel_proc_copyout(pid, BASE + 0x64fe368, c, 7) || kernel_proc_copyout(pid, BASE + 0x64fe375, d, 7) ||
+        memcmp(a, S1, 6) || memcmp(b, S2, 6) || memcmp(c, C1, 7) || memcmp(d, C2, 7)) { fprintf(g_log, "saida 1440p: callback diferente, fica como vem\n"); cb = 0; }
+  }
+  for (int i = 0; i < 3; i++) {
+    uint32_t v = i == 0 ? w : h; uint8_t p[6] = {(uint8_t)(i == 2 ? 0xb9 : 0xb8), 0, 0, 0, 0, 0x90}; memcpy(p + 1, &v, 4);
+    if (write_code(pid, BASE + OUT_RVA[i], p, 6)) {   /* a partial write would leave width and height mismatched: undo */
+      for (int j = 0; j < i; j++) write_code(pid, BASE + OUT_RVA[j], OUT_ORIG[j], 6);
+      fprintf(g_log, "saida 1440p: escrita %d falhou, saida 4K\n", i); return 0;
+    }
+  }
+  if (cb) {   /* mov ecx,[rax+0x608] / mov edx,[rax+0x60c] -> mov ecx,w / mov edx,h; its two "override size" cmovne -> nop */
+    uint8_t pa[6] = {0xb9, 0, 0, 0, 0, 0x90}, pb[6] = {0xba, 0, 0, 0, 0, 0x90}; memcpy(pa + 1, &w, 4); memcpy(pb + 1, &h, 4);
+    int rc = write_code(pid, BASE + 0x64fe33f, pa, 6) | write_code(pid, BASE + 0x64fe352, pb, 6) |
+             write_code(pid, BASE + 0x64fe368, NOP7, 7) | write_code(pid, BASE + 0x64fe375, NOP7, 7);
+    fprintf(g_log, "saida 1440p: callback de tamanho rc=%d\n", rc);
+  }
+  fprintf(g_log, "saida 1440p: swapchain 2560x1440 (sites publicados por HSgod), callback %s\n", cb ? "2560x1440" : "como vem");
+  return 1440;
+}
 /* com o processo congelado: 1 = aplicado, 0 = ainda nao carregado (tentar de novo), <0 = desistir */
 static int try_patch(pid_t pid) {
   uint8_t cur[10]; uint64_t created = 0;
@@ -131,6 +177,7 @@ static int try_patch(pid_t pid) {
   uint8_t c1[16], c2[5]; kernel_proc_copyout(pid, CAVE_ADDR, c1, 16); kernel_proc_copyout(pid, CAVE_HOOK, c2, 5);
   int ok = !memcmp(c1, CAVE_CODE, 16) && !memcmp(c2, CAVE_CALL, 5);
   fprintf(g_log, "3o buffer: rotina rc=%d gancho rc=%d confere=%d\n", r1, r2, ok);
+  if (ok && read_saida() == 1440) g_saida = apply_saida(pid);   /* 1440p swapchain (same frozen moment: before ApplySettings) */
   return ok ? 1 : -6;
 }
 /* Correcoes do jogo trazidas do FPS Unlocker (leomars32012-cyber) (PPSA38500 01.002.001), so as correcoes:
@@ -248,11 +295,19 @@ int main(void) {
     else fprintf(g_log, "vignette: como o jogo vem (no_vignette=0)\n");
     if (read_native_gfx()) fprintf(g_log, "graficos: como o jogo vem (gfx_leve=1 no config liga sombras e volumetricos leves)\n");
     else apply_fix_group(pid, GFX_FIX, 3, "graficos (sombras, volumetricos)");
+    if (g_saida == 1440) {   /* 1440p swapchain: the scene scale stays the game's 2/3 (2560x1440) unless res_1440 asks lower */
+      int p = read_cfg("res_1440", 67);
+      if (p >= 50 && p < 67) { build_res_fix(p); fprintf(g_log, "resolucao interna (saida 1440p): %d%% (res_1440)\n", p);
+                               apply_fix_group(pid, &g_res_fix, 1, "resolucao interna (TAA2U)"); }
+      else fprintf(g_log, "resolucao interna (saida 1440p): como o jogo vem, 2/3 = 2560x1440 (acima de 2/3 o jogo cai)\n");
+    } else {
     int pct = read_res_pct(); build_res_fix(pct);
     fprintf(g_log, "resolucao interna: %d%%\n", pct);
     apply_fix_group(pid, &g_res_fix, 1, "resolucao interna (TAA2U)");
+    }
     if (frozen) kill(pid, SIGCONT); }
   fclose(g_log);
-  notify(r == 1 ? "LPZ Framegen: third buffer + 128 MB pool ready" : "LPZ Framegen: not applied, see heap.txt");
+  notify(r != 1 ? "LPZ Framegen: not applied, see heap.txt" : g_saida == 1440 ? "LPZ Framegen: third buffer + 128 MB pool ready, 1440p output"
+                                                                                 : "LPZ Framegen: third buffer + 128 MB pool ready");
   return r == 1 ? 0 : 1;
 }

@@ -52,10 +52,14 @@ fi
 
 # 2. GPU sequence for Balanced (MihawkGen + Guard): writes source/mihawk/pipe.h, weights.bin, source/lsfg/lsfg_pipe_mg.h
 ( cd "$ROOT/source/lsfg" && LSFG_MIHAWK=1 LSFG_NAME=MG "$PY" -I -B mklsfg.py )
+# the same for a 2560x1440 swapchain (boot3 saida=1440; the injector picks it by the game's output size):
+# source/lsfg/lsfg_pipe_mg1440.h, with the shaders from source/shaders/compile1440.sh
+( cd "$ROOT/source/lsfg" && LPZ_OUT=1440 LSFG_MIHAWK=1 LSFG_NAME=MG1440 "$PY" -I -B mklsfg.py )
 # optional "Capture (test)" mode (no frame gen; 10 dumps of colour, raw motion vectors and depth for the PC bench):
-# WITH_CAP=1 -> source/lsfg/lsfg_pipe_lpcap.h, -DWITH_CAP
+# WITH_CAP=1 -> source/lsfg/lsfg_pipe_lpcap.h (+ lpcap1440.h), -DWITH_CAP
 if [ "${WITH_CAP:-0}" = 1 ]; then
   ( cd "$ROOT/source/lsfg" && LSFG_NONE=1 LSFG_NAME=LPCAP "$PY" -I -B mklsfg.py )
+  ( cd "$ROOT/source/lsfg" && LPZ_OUT=1440 LSFG_NONE=1 LSFG_NAME=LPCAP1440 "$PY" -I -B mklsfg.py )
   EXTRA_CFLAGS="$EXTRA_CFLAGS -DWITH_CAP"
 fi
 

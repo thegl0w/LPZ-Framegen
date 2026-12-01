@@ -1,6 +1,10 @@
 #version 450
 // LPZ Framegen bench - side-by-side view (1920x1080): previous | generated / real middle frame | error x4.
 // Optional crop: push (x0, y0, w) in 4K pixels picks a region (w x w*9/16) instead of the whole frame.
+#ifndef OUT_W   // output size (the bench's --output 1440 compiles with -DOUT_W=2560 -DOUT_H=1440)
+#define OUT_W 3840
+#define OUT_H 2160
+#endif
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant) uniform P { int x0, y0, w; } pc;
 layout(binding = 0) uniform sampler samp;
@@ -13,8 +17,8 @@ void main() {
 	if (p.x >= 1920 || p.y >= 1080) return;
 	int panel = (p.x >= 960 ? 1 : 0) + (p.y >= 540 ? 2 : 0);
 	vec2 l = (vec2(p % ivec2(960, 540)) + 0.5) / vec2(960.0, 540.0);
-	vec2 org = vec2(pc.x0, pc.y0), ext = pc.w > 0 ? vec2(pc.w, pc.w * 9 / 16) : vec2(3840.0, 2160.0);
-	vec2 uv = (org + l * ext) / vec2(3840.0, 2160.0);
+	vec2 org = vec2(pc.x0, pc.y0), ext = pc.w > 0 ? vec2(pc.w, pc.w * 9 / 16) : vec2(float(OUT_W), float(OUT_H));
+	vec2 uv = (org + l * ext) / vec2(float(OUT_W), float(OUT_H));
 	vec3 c;
 	if (panel == 0) c = textureLod(sampler2D(prevt, samp), uv, 0.0).rgb;
 	else if (panel == 1) c = textureLod(sampler2D(gent, samp), uv, 0.0).rgb;

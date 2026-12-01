@@ -10,6 +10,11 @@ layout(std430, binding = 1) readonly buffer UI { uint w[]; } ui;
 layout(std430, binding = 2) readonly buffer OV { uint px[]; } ov;
 
 const int OW = 1200, OH = 1464;           // caixa do menu (igual a MD_OW / caixa do mklsfg)
+#ifndef OUT_W   // output (the game's display buffers); -DOUT_W=2560 -DOUT_H=1440 for a 1440p swapchain
+#define OUT_W 3840
+#define OUT_H 2160
+#endif
+#if OUT_W == 3840
 const int X0 = 2570, Y0 = 340;            // canto direito: 3840 - 130 - 1080 - 60
 
 void main() {
@@ -25,3 +30,25 @@ void main() {
 	if (ui.w[3] != 0u) s.rgb *= 0.58;   // HDR (PQ): branco total seria o pico da TV; ~200 nits
 	imageStore(target, p, vec4(s.rgb + d * (1.0 - s.a), 1.0));
 }
+#else
+// smaller output: the same panel scaled by OUT_W/3840 (2/3 at 1440p: 800x976 at 1713,226), bilinear on the premultiplied
+// pixels. The box size and place match mklsfg.py's menu box for this output.
+const int DW = OW * OUT_W / 3840, DH = OH * OUT_W / 3840;
+const int X0 = 2570 * OUT_W / 3840, Y0 = 340 * OUT_W / 3840;
+vec4 px(ivec2 p) {
+	uint v = ov.px[clamp(p.y, 0, OH - 1) * OW + clamp(p.x, 0, OW - 1)];
+	return vec4(float(v & 255u), float((v >> 8) & 255u), float((v >> 16) & 255u), float(v >> 24)) / 255.0;
+}
+void main() {
+	if (ui.w[0] == 0u || ui.w[2] == 0u) return;
+	ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+	if (q.x >= DW || q.y >= DH) return;
+	vec2 f = (vec2(q) + 0.5) * (3840.0 / float(OUT_W)) - 0.5; ivec2 i = ivec2(floor(f)); vec2 w = f - vec2(i);
+	vec4 s = mix(mix(px(i), px(i + ivec2(1, 0)), w.x), mix(px(i + ivec2(0, 1)), px(i + ivec2(1, 1)), w.x), w.y);
+	if (s.a <= 0.0) return;
+	ivec2 p = ivec2(X0, Y0) + q;
+	vec3 d = imageLoad(target, p).rgb;
+	if (ui.w[3] != 0u) s.rgb *= 0.58;   // HDR (PQ)
+	imageStore(target, p, vec4(s.rgb + d * (1.0 - s.a), 1.0));
+}
+#endif

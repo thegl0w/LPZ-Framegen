@@ -3,6 +3,10 @@
     python tools/bench/mgbench.py --capture console-tests/cap1/cap3_ [--out DIR] [--fx N] [--blur 0-3] [--set FILE:OLD=>NEW ...]
 
 --fx is the Guard option word (menu_logic.h): 49 Performance (default), 23 Balanced, 67 Sharp (vectors first)
+--output 1440 replays the pipe built for a 2560x1440 swapchain (mkpipe/mklsfg LPZ_OUT=1440, shaders with -DOUT_W=2560
+-DOUT_H=1440): the capture's colour is scaled to 2560x1440 instead of 4K, the HUD layer stays 4K as on the console. The
+render size (vectors/depth) is read from the capture itself: 2304x1296 for the 4K-era captures (60% scene), 2560x1440 for a
+capture taken at 1440p output with the stock 2/3 scene.
 
 The pass list is source/mihawk/mkpipe.py's (the same one the PS5 runs), with the network's SPIR-V from source/mihawk and
 the v1.2 Guard chain (block mask, Guard, optional motion blur) from source/vg compiled like tools/bench/bench.py. UI passes (counter, menu, box copies, snapshot) are
@@ -22,6 +26,8 @@ cd = bench.cd
 # kernel name -> (SPIR-V in source/mihawk, specialisation constants), as source/mihawk/compile.sh builds them
 def kernel_spv(name):
     if name == 'down': return 'nn_downsample.comp.spv', [4, 4]
+    if name == 'down33': return 'nn_downsample.comp.spv', [3, 3]   # 1440p output
+    if name == 'rcas_1440': return 'rcas_1440', []                 # compiled from rcas.comp below (-DOUT_W=2560)
     if name == 'pool': return 'nn_pool.comp.spv', []
     if name == 'prep': return 'nn_prep_ns.spv', []
     if name == 'update': return 'nn_update.comp.spv', []
@@ -35,16 +41,33 @@ def main(argv=None):
     ap.add_argument('--capture', required=True); ap.add_argument('--out', default=os.path.join(ROOT, 'build', 'mgbench'))
     ap.add_argument('--set', action='append', default=[]); ap.add_argument('--crop', default='1200,500,1400')
     ap.add_argument('--no-guard', action='store_true'); ap.add_argument('--fx', type=int, default=49); ap.add_argument('--blur', type=int, default=0)
+    ap.add_argument('--output', type=int, default=2160, choices=(2160, 1440), help='display height the pipe is built for')
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     cap = os.path.abspath(a.capture)
+    o1440 = a.output == 1440
+    OW, OH = (2560, 1440) if o1440 else (W4, H4)
+    MTW, MTH, MSKH = (320, 180, 977) if o1440 else (288, 162, 832)   # vg/common.glsl block-mask grid, mklsfg.py mask buffer
+    n = os.path.getsize(cap + 'vetores.rgba') // 4                     # render size of this capture (16:9)
+    RW = int(round((n * 16 / 9) ** 0.5)); RH = n // RW
+    assert RW * RH * 4 == os.path.getsize(cap + 'vetores.rgba') and (RW, RH) in ((2304, 1296), (2560, 1440)), (RW, RH)
+    if o1440 and a.crop == '1200,500,1400': a.crop = '800,333,933'
+    defs = ['-DOUT_W=2560', '-DOUT_H=1440'] if o1440 else []
     vkrun = bench.tool('vkrun', 'VKRUN', os.path.join(ROOT, 'build', 'vkrun.exe'))
-    spv = bench.compile_all(os.path.join(a.out, 'spv'), a.set)
-    mp = runpy.run_path(os.path.join(MH, 'mkpipe.py'), run_name='mkpipe')   # also rewrites pipe.h/weights.bin (identical)
+    spv = bench.compile_all(os.path.join(a.out, 'spv'), a.set, defs)
+    if o1440:
+        r = subprocess.run([bench.tool('glslangValidator', 'GLSLANG', r'C:\VulkanSDK\1.4.363.1\Bin\glslangValidator.exe'), '-V'] + defs +
+                           [os.path.join(MH, 'rcas.comp'), '-o', os.path.join(a.out, 'spv', 'rcas_1440.spv')], capture_output=True, text=True)
+        if r.returncode: sys.exit('glslang rcas:\n' + r.stdout + r.stderr)
+        os.environ['LPZ_OUT'] = '1440'
+    else: os.environ.pop('LPZ_OUT', None)
+    mp = runpy.run_path(os.path.join(MH, 'mkpipe.py'), run_name='mkpipe')   # 4K: also rewrites pipe.h/weights.bin (identical); 1440: writes nothing
+    os.environ.pop('LPZ_OUT', None)
     L = []
-    # inputs: the capture's colour (1600x900 -> 4K), vectors and depths
+    # inputs: the capture's colour (1600x900 -> output size), vectors and depths
     L += ['image CPS 1600 1000 rgba8 %s' % (cap + 'anterior.rgba'), 'image CCS 1600 1000 rgba8 %s' % (cap + 'atual.rgba')]
-    for n in ('C0', 'C2', 'GEN', 'NET', 'H2'): L.append('image %s %d %d rgba8' % (n, W4, H4))
+    for n in ('C0', 'C2', 'GEN', 'NET'): L.append('image %s %d %d rgba8' % (n, OW, OH))
+    L.append('image H2 %d %d rgba8' % (W4, H4))   # the game's HUD layer: 4K at both outputs (empty here)
     L.append('image MV2 %d %d rg16f %s' % (RW, RH, cap + 'vetores.rgba'))
     L += ['image DPF %d %d r32f %s' % (RW, RH, cap + 'profundidade.rgba'), 'image DPP %d %d r32f %s' % (RW, RH, cap + 'prof_anterior.rgba')]
     L += ['image DP2 %d %d r32f' % (RW, RH), 'image DP0 %d %d r32f' % (RW, RH), 'image DPZ %d %d r32f' % (RW, RH)]
@@ -55,7 +78,7 @@ def main(argv=None):
         fmt = {71: 'rgba16f', 56: 'rgba8'}[im['fmt']]
         L.append('image IMG%d %d %d %s%s' % (i, im['w'], im['h'], fmt, ' layers=%d' % im['layers'] if im['layers'] > 1 else ''))
     L += ['image SBS 1920 1080 rgba8', 'image SBSC 1920 1080 rgba8']
-    g4 = (cd(W4, 8), cd(H4, 8))
+    g4 = (cd(OW, 8), cd(OH, 8))
     for src, dst in (('CPS', 'C0'), ('CCS', 'C2')):
         L.append('pass %s %d %d - S,T:%s,I:%s' % (spv['up'], g4[0], g4[1], src, dst))
     L.append('pass %s %d %d %d,%d T:DPF,I:DP2' % (spv['vg_savedp'], cd(RW, 8), cd(RH, 8), RW, RH))
@@ -69,14 +92,14 @@ def main(argv=None):
         if f is None: continue                               # boxcopy (clean "previous" under the counter)
         binds = ','.join(('C' if t == 'S' else t) + ':' + name(i) for t, i in p['binds'])
         push = ','.join(str(x) for x in p['push']) or '-'
-        L.append('pass %s %d %d %s %s%s' % (os.path.join(MH, f), p['gx'], p['gy'], push, binds, ' spec=' + ','.join(map(str, spec)) if spec else ''))
+        L.append('pass %s %d %d %s %s%s' % (os.path.join(a.out, 'spv', f + '.spv') if f == 'rcas_1440' else os.path.join(MH, f), p['gx'], p['gy'], push, binds, ' spec=' + ','.join(map(str, spec)) if spec else ''))
         nnet += 1
     L.append('pass %s %d %d - T:GEN,T:GEN,I:NET' % (spv['blend'], g4[0], g4[1]))   # keep the network-only frame
     if not a.no_guard:   # Guard v1.2 (mklsfg HYB section, no projection): masks in 8x8 blocks, then Guard, then motion blur
         import struct as _st
         uib = os.path.join(a.out, 'ui.bin'); w = [0] * 64; w[12] = a.fx | (a.blur << 8); open(uib, 'wb').write(_st.pack('<64I', *w))
-        L.append('buffer UI 256 %s' % uib); L.append('buffer MSK %d' % (1024 * 832 * 4)); L.append('buffer DUM %d' % (RW * 8 * 4))
-        g = '%d %d %d,%d' % (cd(RW, 8), cd(RH, 8), RW, RH); gm = '%d %d %d,%d' % (cd(288, 8), cd(162, 8), RW, RH)
+        L.append('buffer UI 256 %s' % uib); L.append('buffer MSK %d' % (1024 * MSKH * 4)); L.append('buffer DUM %d' % (RW * 8 * 4))
+        g = '%d %d %d,%d' % (cd(RW, 8), cd(RH, 8), RW, RH); gm = '%d %d %d,%d' % (cd(MTW, 8), cd(MTH, 8), RW, RH)
         V = lambda n, b, grid=g: L.append('pass %s %s %s' % (spv[n], grid, b))
         V('vg_clear', 'B:DUM,B:DUM,B:EXTB', '1 1 %d,%d' % (RW, RH)); V('vg_ext', 'T:MV2,T:DP2,T:DP0,T:DPZ,B:EXTB')
         V('vg_maska', 'S,T:MV2,T:DP2,T:H2,B:EXTB,B:MSK', gm); V('vg_maskb', 'B:MSK', gm); V('vg_maskc', 'B:MSK', gm)
@@ -105,9 +128,9 @@ def main(argv=None):
     print('  network+Guard  %.2f  (%+.2f, %+.1f%%)' % (y['gen'], y['gen'] - mid, 100 * (y['gen'] - mid) / mid))
     def bright(n, thr=60, step=3):   # pixels above a brightness: moving bright things should keep their size
         d = open(os.path.join(a.out, n + '.bin'), 'rb').read(); c = 0
-        for y in range(0, H4, step):
-            b = y * W4 * 4
-            for x in range(0, W4, step):
+        for y in range(0, OH, step):
+            b = y * OW * 4
+            for x in range(0, OW, step):
                 o = b + x * 4
                 if 0.299 * d[o] + 0.587 * d[o + 1] + 0.114 * d[o + 2] > thr: c += 1
         return c

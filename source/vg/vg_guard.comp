@@ -18,7 +18,7 @@ layout(std430, binding = 7) readonly buffer MSK { uint m[]; } msk;   // mascara 
 layout(std430, binding = 8) readonly buffer EXTB { uint e[]; } ext;
 layout(std430, binding = 10) readonly buffer UI { uint w[]; } ui;   // chaves do menu (palavra 12): 1 legenda, 2 faixa preta na borda, 4 textos que passam, 16 zona do carro sem conferencia, 32 sem conferencia geral (Performance), 64 vetores primeiro (Sharp)
 layout(binding = 9, rgba8) uniform image2D outi;                // 3o buffer: entra o do Lossless, sai o final   // 3o buffer de tela
-const vec2 OS = vec2(3840.0, 2160.0);
+const vec2 OS = vec2(float(OUT_W), float(OUT_H));
 vec3 samp4k(texture2D t, vec2 o) { return textureLod(sampler2D(t, samp), (o + 0.5) / OS, 0.0).rgb; }
 // vetor "dilatado" (como no TAA): o do pixel mais PERTO da camera na vizinhanca 3x3 (cabelo pontilhado anda junto)
 void dil(ivec2 p, int RW, int RH, out vec2 m, out float d) {
@@ -33,10 +33,16 @@ float maxc(vec3 v) { return max(v.r, max(v.g, v.b)); }
 // diferenca RELATIVA ao brilho do lugar (limite fixo falhava no escuro e com a exposicao mudando)
 float rdif(vec3 x, vec3 y, vec3 a, vec3 b) { return maxc(abs(x - y)) / max(0.06, max(maxc(a), maxc(b))); }
 // quanto de HUD ha neste ponto (alfa ou cor da camada do HUD; o fundo dela e preto/transparente)
+#if OUT_W == 3840
 float hudat(vec2 o) { vec4 u = texelFetch(uit, clamp(ivec2(round(o)), ivec2(0), ivec2(3839, 2159)), 0); return max(u.a, maxc(u.rgb)); }
+#define HUDI(o) (o)
+#else
+float hudat(vec2 o) { ivec2 hs = textureSize(uit, 0); vec4 u = texelFetch(uit, clamp(ivec2(round((o + 0.5) * vec2(hs) / OS - 0.5)), ivec2(0), hs - 1), 0); return max(u.a, maxc(u.rgb)); }
+#define HUDI(o) clamp(ivec2(round((vec2(o) + 0.5) * vec2(textureSize(uit, 0)) / OS - 0.5)), ivec2(0), textureSize(uit, 0) - 1)
+#endif
 void main() {
 	ivec2 o = ivec2(gl_GlobalInvocationID.xy);
-	if (o.x >= 3840 || o.y >= 2160) return;
+	if (o.x >= OUT_W || o.y >= OUT_H) return;
 	int RW = max(int(ext.e[0]), 1), RH = max(int(ext.e[1]), 1);
 	vec2 s = vec2(RW, RH) / OS;                                  // saida -> area desenhada
 	float k = float(RW) / float(pc.EW);
@@ -56,7 +62,7 @@ void main() {
 	 * prompt drawn over the character); the masks below only skip "far from edges", which is where those are */
 	bool VF = (F & 64u) != 0u && !NOV && !LEVE;
 	{   // HUD: o translucido (fundo do mapa) fica com o gerador; o OPACO (letra da legenda, icones) e o quadro atual (parado, exato)
-		vec4 hu = texelFetch(uit, o, 0);
+		vec4 hu = texelFetch(uit, HUDI(o), 0);
 		if (max(hu.a, maxc(hu.rgb)) > 0.02) {
 			if (LEG && hu.a >= 0.9) imageStore(outi, o, vec4(texelFetch(curt, o, 0).rgb, 1.0));
 			return;
@@ -65,8 +71,8 @@ void main() {
 	// FAIXA PRETA NA BORDA (v1.2): o gerador puxa de fora da tela e poe preto perto da borda quando a imagem anda. Gerado
 	// bem mais escuro que os dois reais no mesmo lugar, a ate 240 px da borda: o atual deslocado pelo vetor (ou no lugar).
 	if (BORDA) {
-		float db = float(min(min(o.x, 3839 - o.x), min(o.y, 2159 - o.y)));
-		if (db < 240.0) {
+		float db = float(min(min(o.x, OUT_W - 1 - o.x), min(o.y, OUT_H - 1 - o.y)));
+		if (db < OSF(240.0)) {
 			const vec3 LW2 = vec3(0.299, 0.587, 0.114);
 			vec3 cb = texelFetch(curt, o, 0).rgb;
 			float lgb = dot(imageLoad(outi, o).rgb, LW2), lcb = dot(cb, LW2), lpb = dot(texelFetch(prevt, o, 0).rgb, LW2);
@@ -78,7 +84,7 @@ void main() {
 			}
 		}
 	}
-	uint mk = msk.m[800000 + min(ri.y >> 3, 161) * 288 + min(ri.x >> 3, 287)];   // 1 personagem, 2 perto de HUD, 4 perto de borda, 8 HUD a ate 4 blocos
+	uint mk = msk.m[MB2 + min(ri.y >> 3, MTH - 1) * MTW + min(ri.x >> 3, MTW - 1)];   // 1 personagem, 2 perto de HUD, 4 perto de borda, 8 HUD a ate 4 blocos
 	// FANTASMA DO HUD (legenda/icones, v1.2): o HUD esta pintado nos quadros do jogo e o gerador o arrasta com a cena
 	// (copias da legenda acima/abaixo quando o chao se move). Se a origem deste pixel (pelo vetor do jogo) cai em cima do
 	// HUD no atual ou no anterior, o que veio dali e HUD arrastado: usa o fundo do outro quadro.
@@ -120,7 +126,7 @@ void main() {
 	// camera - carro, sombra dele - e pega o rastro do que passa). Trocar o fundo pelo vetor aqui quebrava as sombras.
 	// Escala dos vetores neste bloco: a medida em gravacao (vetor em pixels de uma largura de 1920).
 	if ((mk & 1u) != 0u) {
-		float dref = uintBitsToFloat(msk.m[850000]);   // profundidade de referencia (calculada uma vez no passe da mascara)
+		float dref = uintBitsToFloat(msk.m[MREF]);   // profundidade de referencia (calculada uma vez no passe da mascara)
 		if (dref > 0.0) {
 			float kc = k * float(pc.EW) / 1920.0, lim = dref * 0.6;
 			ivec2 lm = ivec2(RW - 1, RH - 1); int dy = max(RH * 3 / 100, 8);
@@ -163,12 +169,12 @@ void main() {
 		bool ph = false;
 		for (int j = 0; j < 8 && !ph; j++) {
 			float an = float(j) * 0.7854;
-			ph = hudat(vec2(o) + vec2(cos(an), sin(an)) * ((j & 1) == 0 ? 150.0 : 300.0)) > 0.02;
+			ph = hudat(vec2(o) + vec2(cos(an), sin(an)) * ((j & 1) == 0 ? OSF(150.0) : OSF(300.0))) > 0.02;
 		}
 		if (ph) {
 			float lc = 0.0, lp = 0.0, lg = 0.0;
 			for (int j = 0; j < 5; j++) {
-				ivec2 q = clamp(o + ivec2(j == 1 ? 14 : j == 2 ? -14 : 0, j == 3 ? 14 : j == 4 ? -14 : 0), ivec2(0), ivec2(3839, 2159));
+				ivec2 q = clamp(o + ivec2(j == 1 ? OSI(14) : j == 2 ? -OSI(14) : 0, j == 3 ? OSI(14) : j == 4 ? -OSI(14) : 0), ivec2(0), ivec2(OUT_W - 1, OUT_H - 1));
 				lc += maxc(texelFetch(curt, q, 0).rgb); lp += maxc(texelFetch(prevt, q, 0).rgb); lg += maxc(imageLoad(outi, q).rgb);
 			}
 			float lr = (lc + lp) * 0.5;
@@ -182,7 +188,7 @@ void main() {
 	// chao embaixo dele) a conferencia geral do Guard deixava uma linha dividida embaixo do carro; o gerador sozinho
 	// acerta ali. Nessa zona fica so a personagem (bloco acima); o resto e do gerador.
 	if (LEVE) return;   // Performance / sem vetores: a conferencia geral nao roda (fica o gerador)
-	if (ZONA && !VF && o.x > 960 && o.x < 2880 && o.y > 1188) return;
+	if (ZONA && !VF && o.x > OSI(960) && o.x < OSI(2880) && o.y > OSI(1188)) return;
 	if ((mk & 4u) == 0u && !UNIF && !VF) return;   // longe de bordas (mascara): o pixel do gerador fica como esta
 	if (!VF) {
 		vec2 m0 = texelFetch(mvt, ri, 0).xy * k; float d00 = texelFetch(dpt, ri, 0).x;
@@ -215,7 +221,7 @@ void main() {
 					vec3 c0u = texelFetch(curt, o, 0).rgb, p0u = texelFetch(prevt, o, 0).rgb;
 					if (maxc(abs(c0u - p0u)) < 0.06 && maxc(abs(G0 - c0u)) < 0.06) w = 0.0;      // parado na tela e o gerador acertou
 					float da = min(min(uco.x, OS.x - uco.x), min(uco.y, OS.y - uco.y)), db = min(min(upo.x, OS.x - upo.x), min(upo.y, OS.y - upo.y));
-					w *= smoothstep(2.0, 40.0, min(da, db));
+					w *= smoothstep(2.0, OSF(40.0), min(da, db));
 					bool hc2 = hudat(uco) > 0.02 || hudat(uco + vec2(2.5, 0.0)) > 0.02 || hudat(uco - vec2(2.5, 0.0)) > 0.02;
 					bool hp2 = hudat(upo) > 0.02 || hudat(upo + vec2(2.5, 0.0)) > 0.02 || hudat(upo - vec2(2.5, 0.0)) > 0.02;
 					if (hc2 && hp2) w = 0.0;

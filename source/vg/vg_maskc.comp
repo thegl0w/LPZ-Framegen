@@ -9,11 +9,11 @@
 // DIR = 0: horizontal, le o resumo (0) e grava em 400000. DIR = 1: vertical, le 400000 e grava a mascara em 800000.
 const int DIR = 1;
 layout(std430, binding = 0) buffer RES { float v[]; } res;
-const int TW = 288, TH = 162;
+const int TW = MTW, TH = MTH;
 void main() {
 	ivec2 t = ivec2(gl_GlobalInvocationID.xy);
 	if (t.x >= TW || t.y >= TH || pc.EW <= 0) return;
-	int src = DIR == 0 ? 0 : 400000;
+	int src = DIR == 0 ? 0 : MB1;
 	ivec2 st = DIR == 0 ? ivec2(1, 0) : ivec2(0, 1);
 	float dmn = 1e30, dmx = -1.0; vec2 mmn = vec2(1e30), mmx = vec2(-1e30); uint f = 0u; bool leg = false;
 	for (int i = -7; i <= 7; i++) {
@@ -29,10 +29,10 @@ void main() {
 	int own = src + (t.y * TW + t.x) * 8;
 	float smn = res.v[own + 6];
 	if (DIR == 0) {
-		int b = 400000 + (t.y * TW + t.x) * 8;
+		int b = MB1 + (t.y * TW + t.x) * 8;
 		res.v[b] = dmn; res.v[b + 1] = dmx; res.v[b + 2] = mmn.x; res.v[b + 3] = mmx.x; res.v[b + 4] = mmn.y; res.v[b + 5] = mmx.y; res.v[b + 6] = smn; res.v[b + 7] = float(f);
 	} else {
 		if (length(mmx - mmn) > 2.0 + 0.2 * smn || dmx > dmn * 1.6 + 1e-6) f |= 4u;
-		res.v[800000 + t.y * TW + t.x] = uintBitsToFloat(f);
+		res.v[MB2 + t.y * TW + t.x] = uintBitsToFloat(f);
 	}
 }

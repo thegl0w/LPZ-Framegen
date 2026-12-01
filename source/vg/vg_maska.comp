@@ -15,9 +15,13 @@ layout(binding = 2) uniform texture2D dpt;     // profundidade do jogo (atual)
 layout(binding = 3) uniform texture2D uit;     // camada do HUD do jogo (4K)
 layout(std430, binding = 4) readonly buffer EXTB { uint e[]; } ext;
 layout(std430, binding = 5) buffer RES { float v[]; } res;
-const vec2 OS = vec2(3840.0, 2160.0);
-const int TW = 288, TH = 162;
+const vec2 OS = vec2(float(OUT_W), float(OUT_H));
+const int TW = MTW, TH = MTH;
+#if OUT_W == 3840
 float hudat(vec2 o) { vec4 u = texelFetch(uit, clamp(ivec2(round(o)), ivec2(0), ivec2(3839, 2159)), 0); return max(u.a, max(u.r, max(u.g, u.b))); }
+#else
+float hudat(vec2 o) { ivec2 hs = textureSize(uit, 0); vec4 u = texelFetch(uit, clamp(ivec2(round((o + 0.5) * vec2(hs) / OS - 0.5)), ivec2(0), hs - 1), 0); return max(u.a, max(u.r, max(u.g, u.b))); }
+#endif
 void main() {
 	ivec2 t = ivec2(gl_GlobalInvocationID.xy);
 	if (t.x >= TW || t.y >= TH) return;
@@ -49,8 +53,8 @@ void main() {
 		vec2 s = vec2(RW, RH) / OS; bool ph = false;
 		vec2 o = (vec2(p0) + 4.0) / s - 0.5;
 		for (int j = 0; j < 8; j++) {
-			float an = float(j) * 0.7854; vec2 dir = vec2(cos(an), sin(an)); float rad = (j & 1) == 0 ? 150.0 : 300.0;
-			if (hudat(o + dir * rad) > 0.02 || hudat(o + dir * (rad - 10.0)) > 0.02) ph = true;
+			float an = float(j) * 0.7854; vec2 dir = vec2(cos(an), sin(an)); float rad = (j & 1) == 0 ? OSF(150.0) : OSF(300.0);
+			if (hudat(o + dir * rad) > 0.02 || hudat(o + dir * (rad - OSF(10.0))) > 0.02) ph = true;
 		}
 		if (ph) fl += 2.0;
 	}
@@ -64,7 +68,7 @@ void main() {
 		if (hh) fl += 8.0;
 	}
 	if (smx > 48.0) fl += 4.0;
-	if (t.x == 0 && t.y == 0) res.v[850000] = dref;   // referencia da personagem, para o Guard
+	if (t.x == 0 && t.y == 0) res.v[MREF] = dref;   // referencia da personagem, para o Guard
 	int b = (t.y * TW + t.x) * 8;
 	res.v[b] = dmn; res.v[b + 1] = dmx; res.v[b + 2] = mmn.x; res.v[b + 3] = mmx.x; res.v[b + 4] = mmn.y; res.v[b + 5] = mmx.y; res.v[b + 6] = smn; res.v[b + 7] = fl;
 }

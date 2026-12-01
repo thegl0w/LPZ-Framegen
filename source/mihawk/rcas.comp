@@ -6,7 +6,11 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, rgba8) uniform readonly image2D src;
 layout(binding = 1, rgba8) uniform writeonly image2D dst;
 layout(push_constant) uniform Params { float scale; } pc;   // 2^-sharp
-const ivec2 SZ = ivec2(3840, 2160);
+#ifndef OUT_W   // output (the game's display buffers); -DOUT_W=2560 -DOUT_H=1440 for a 1440p swapchain
+#define OUT_W 3840
+#define OUT_H 2160
+#endif
+const ivec2 SZ = ivec2(OUT_W, OUT_H);
 vec3 at(ivec2 q) { return imageLoad(src, clamp(q, ivec2(0), SZ - 1)).rgb; }
 void main() {
 	ivec2 p = ivec2(gl_GlobalInvocationID.xy);

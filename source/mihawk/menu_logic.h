@@ -106,6 +106,11 @@ static int g_vig_boot = 1;   /* o que valia quando o jogo abriu (o boot3 aplica 
 static int g_hdr_guard = 1, g_no_vig = 1;   /* em HDR fica o gerador puro (30/11: a textura de vetores do jogo chega com LIXO em HDR; "hdr_guard=1" so para teste); "no_vignette=0": vignette do jogo (o boot3 le) */
 static int g_hdr_now = 0;                   /* o jogo esta em HDR nesta sessao (o injetor preenche) */
 static int g_modo_saved = 0, g_fluxo_saved = 0;        /* modo/fluxo gravados: so depois de 10 s rodando sem problema */
+/* 1440p output (boot3 reads them at game start; the injector only keeps them in the file and follows res_1440):
+ * saida=1440 (default 0: the game's 4K), res_1440 = scene scale at 1440p in % of the 4K setup (50..66; 67 or absent =
+ * the game's stock 2/3, never above), saida_cb=0 leaves the render-size callback stock. -1 = not in the file */
+static int g_saida = 0, g_res1440 = -1, g_saida_cb = -1;
+static int res1440_pct(void) { return g_res1440 >= 50 && g_res1440 < 67 ? g_res1440 : 67; }   /* 67 = stock 2/3 (no patch) */
 
 #define CFG_PATH "/data/lpz/config.txt"
 
@@ -139,6 +144,9 @@ static void settings_load(void) {
       if (cfg_int(l, "guard_fx", &v) && v >= 0 && v < 128) { g_set.fx = v; have_fx = 1; }
       if (cfg_int(l, "motion_blur", &v) && v >= 0 && v < 4) { g_set.blur = v; have_blur = 1; }
       if (cfg_int(l, "preset_v3", &v) && v >= 0 && v < NPRESET) { g_set.preset = v; have_preset = 1; }   /* (a chave antiga "preset" tinha outra numeracao: ignorada) */
+      if (cfg_int(l, "saida", &v)) g_saida = v;
+      if (cfg_int(l, "res_1440", &v)) g_res1440 = v;
+      if (cfg_int(l, "saida_cb", &v)) g_saida_cb = v != 0;
     }
     fclose(c);
   }
@@ -157,6 +165,9 @@ static void settings_save(void) {
   if (c) {
     fprintf(c, "frame_gen=%d\npreset_v3=%d\nguard_fx=%d\nmotion_blur=%d\nmodo=%s\nres_pct=%d\ngfx_leve=%d\nnitidez=%d\nfila_max=%d\nfps_na_tela=%d\natalho_menu=%d\natalho_fg=%d\nfluxo=%d\nlista_ib=%d\nvg_etapa=%d\nhdr_mode=%d\nhdr_guard=%d\nno_vignette=%d\n",
             g_set.fg, g_set.preset, g_set.fx, g_set.blur, MODO_CFG[g_modo_saved], RES_VAL[g_set.res], !g_set.gfx, g_set.sharp, g_set.fila, g_set.fps, g_set.c_menu, g_set.c_fg, g_fluxo_saved, g_ib, g_vg_stage, g_hdr_opt, g_hdr_guard, g_no_vig);
+    if (g_saida) fprintf(c, "saida=%d\n", g_saida);              /* 1440p output keys: kept as the file had them */
+    if (g_res1440 >= 0) fprintf(c, "res_1440=%d\n", g_res1440);
+    if (g_saida_cb >= 0) fprintf(c, "saida_cb=%d\n", g_saida_cb);
     fclose(c);
   }
 }

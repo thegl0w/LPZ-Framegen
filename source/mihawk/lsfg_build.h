@@ -9,8 +9,9 @@
 static const struct lp_pipe LP50, LP65, LP75, LQ50, VGP, LH50;
 #ifdef WITH_CAP  /* "Capture (test)": no frame gen; dumps colour, raw motion vectors and depth at the flip for the PC bench */
 #include "../lsfg/lsfg_pipe_lpcap.h"
+#include "../lsfg/lsfg_pipe_lpcap1440.h"
 #else
-static const struct lp_pipe LPCAP;
+static const struct lp_pipe LPCAP, LPCAP1440;
 #endif
 static struct lp_pipe LG50;   /* Lossless + Guard: vazio ate o pacote do jogador ser carregado (lp_pack_load) */
 /* Carrega /data/lpz/lossless.pack (gerado no PC a partir do Lossless.dll do proprio jogador). 1 = pronto. */
@@ -54,13 +55,28 @@ static int lp_pack_load(const char *path, char *why, size_t whysz) {
 #include "../lsfg/lsfg_pipe_vg.h"
 #include "../lsfg/lsfg_pipe_lh50.h"
 #include "../lsfg/lsfg_pipe_lg50.h"
+#include "../lsfg/lsfg_pipe_lpcap1440.h"
 #endif
 #include "../lsfg/lsfg_pipe_mg.h"
+#include "../lsfg/lsfg_pipe_mg1440.h"   /* the same for a 2560x1440 swapchain (mklsfg.py LPZ_OUT=1440) */
 /* tipos: 1..3 = performance 50/65/75%, 4 = qualidade 50% */
-static const struct lp_pipe *const LP_PIPES[] = {&LP50, &LP65, &LP75, &LQ50, &LPCAP, &VGP, &LH50, &LG50, &MG};   /* 5 captura, 6 vetores do jogo, 7 hibrido, 8 Lossless + Guard */
+static const struct lp_pipe *LP_PIPES[] = {&LP50, &LP65, &LP75, &LQ50, &LPCAP, &VGP, &LH50, &LG50, &MG};   /* 5 captura, 6 vetores do jogo, 7 hibrido, 8 Lossless + Guard */
 #define LP_NPIPES 9   /* 9 = MihawkGen + Guard */
 #define LP_NVAR 3
 static const struct lp_pipe *g_lp = &MG;
+/* Output = the game's display buffers (its swapchain): 3840x2160, or 2560x1440 with boot3's saida=1440. Set once at start
+ * from the game's own size variables (lp_set_output); kinds 5 and 9 then point at the pipes built for that size. Only
+ * MihawkGen + Guard and the capture mode have 1440p pipes: the others stay 4K-only (lp_out_ok refuses them). */
+static uint32_t g_out_w = 3840, g_out_h = 2160;
+#define IS_MG(p) ((p) == &MG || (p) == &MG1440)
+#define IS_LPCAP(p) ((p) == &LPCAP || (p) == &LPCAP1440)
+static int lp_out_1440(void) { return g_out_w == 2560 && g_out_h == 1440; }
+static void lp_set_output(uint32_t w, uint32_t h) {
+  g_out_w = w; g_out_h = h;
+  LP_PIPES[8] = lp_out_1440() ? &MG1440 : &MG; LP_PIPES[4] = lp_out_1440() ? &LPCAP1440 : &LPCAP;
+  g_lp = LP_PIPES[8];
+}
+static int lp_out_ok(uint32_t kind) { return !lp_out_1440() || kind == 9 || (kind == 5 && LP_PIPES[4]->npasses); }   /* (set to LPCAP1440: empty without WITH_CAP) */
 
 static uint64_t lp_img_addr(int i) { return g_va + g_lp->off_images + g_lp->images[i].off; }
 static uint64_t g_gen2; static int g_dbl_tbl;   /* 4o buffer de tela (boot3 da Private); 1 = montando as tabelas da lista dupla */
@@ -72,15 +88,15 @@ static uint64_t g_ext_addr[NEXT]; static uint32_t g_ext_w[NEXT], g_ext_h[NEXT], 
  * embaixo do contador/menu (os passes boxcopy, 2 ligacoes e 6 push) - as imagens internas do Lossless sao RGBA8 de
  * verdade (4 canais de 8 bits com dados da rede); em 10 bits o 4o canal ficava com 2 bits e o quadro saia chuviscado. */
 static int lp_is_disp_img(int ref) {
-  if (g_lp == &MG) return 1;
+  if (IS_MG(g_lp)) return 1;
   for (uint32_t i = 0; i < g_lp->npasses; i++) { const struct lp_pass *p = &g_lp->passes[i];
     if (p->nbind == 2 && g_lp->kernels[p->k].npush == 6 && (p->ref[0] == ref || p->ref[1] == ref)) return 1; }
   return 0;
 }
 static void lp_image_desc(uint32_t *d, int ref, int k) {
-  if (ref == -1) tdesc(d, g_game[1 - k], 3840, 2160, 1, g_disp_fmt, 27);       /* quadro anterior */
-  else if (ref == -2) tdesc(d, g_game[k], 3840, 2160, 1, g_disp_fmt, 27);      /* quadro atual */
-  else if (ref == -3) tdesc(d, g_dbl_tbl ? g_gen2 : g_gen, 3840, 2160, 1, g_disp_fmt, 27);   /* 3o buffer (quadro gerado); 4o nas tabelas da lista dupla */
+  if (ref == -1) tdesc(d, g_game[1 - k], g_out_w, g_out_h, 1, g_disp_fmt, 27);       /* quadro anterior */
+  else if (ref == -2) tdesc(d, g_game[k], g_out_w, g_out_h, 1, g_disp_fmt, 27);      /* quadro atual */
+  else if (ref == -3) tdesc(d, g_dbl_tbl ? g_gen2 : g_gen, g_out_w, g_out_h, 1, g_disp_fmt, 27);   /* 3o buffer (quadro gerado); 4o nas tabelas da lista dupla */
   else if (ref <= -20 && ref > -20 - NEXT) {
     int e = -20 - ref;
     if (g_ext_addr[e]) { for (int j = 0; j < 8; j++) d[j] = g_ext_desc[e][j]; }   /* o descritor do proprio jogo (com a compressao) */

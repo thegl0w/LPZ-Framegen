@@ -11,11 +11,15 @@ layout(std430, binding = 2) readonly buffer EXTB { uint e[]; } ext;
 layout(std430, binding = 3) readonly buffer UI { uint w[]; } ui;
 layout(binding = 4, rgba8) uniform image2D outi;
 layout(binding = 5) uniform texture2D dpt;     // profundidade do jogo (atual)
-const vec2 OS = vec2(3840.0, 2160.0);
+const vec2 OS = vec2(float(OUT_W), float(OUT_H));
+#if OUT_W == 3840
 float hudat(ivec2 o) { vec4 u = texelFetch(uit, clamp(o, ivec2(0), ivec2(3839, 2159)), 0); return max(u.a, max(u.r, max(u.g, u.b))); }
+#else
+float hudat(ivec2 o) { ivec2 hs = textureSize(uit, 0); vec4 u = texelFetch(uit, clamp(ivec2(round((vec2(o) + 0.5) * vec2(hs) / OS - 0.5)), ivec2(0), hs - 1), 0); return max(u.a, max(u.r, max(u.g, u.b))); }
+#endif
 void main() {
 	ivec2 o = ivec2(gl_GlobalInvocationID.xy);
-	if (o.x >= 3840 || o.y >= 2160) return;
+	if (o.x >= OUT_W || o.y >= OUT_H) return;
 	if ((ui.w[12] & 0x80000000u) != 0u) return;   // HDR (experimental): parado
 	uint lvl = (ui.w[12] >> 8) & 3u;
 	if (lvl == 0u || ui.w[0] != 0u) return;                     // desligado, ou menu aberto
@@ -33,10 +37,10 @@ void main() {
 	float lim = dref > 0.0 ? dref * 0.87 : 1e9;   // so o que esta praticamente na distancia dela (~1,15x): o chao e o resto perto continuam borrando
 	if (texelFetch(dpt, ri, 0).x >= lim) return;
 	if (hudat(o) > 0.02) return;                                 // HUD: nitido
-	if (L > 48.0) v *= 48.0 / L;                                  // limite (corte de camera, vetor estranho)
+	if (L > OSF(48.0)) v *= OSF(48.0) / L;                                  // limite (corte de camera, vetor estranho)
 	vec3 acc = vec3(0.0); float n = 0.0;
 	for (int j = 0; j < 7; j++) {
-		ivec2 q = clamp(o + ivec2(round(v * (float(j) / 6.0 - 0.5))), ivec2(0), ivec2(3839, 2159));
+		ivec2 q = clamp(o + ivec2(round(v * (float(j) / 6.0 - 0.5))), ivec2(0), ivec2(OUT_W - 1, OUT_H - 1));
 		if (hudat(q) > 0.02) continue;                           // nao puxar o HUD para dentro do borrao
 		ivec2 rq = clamp(ivec2((vec2(q) + 0.5) * s), ivec2(0), ivec2(RW - 1, RH - 1));
 		if (texelFetch(dpt, rq, 0).x >= lim) continue;           // nem a personagem (sem halo dela no fundo)
