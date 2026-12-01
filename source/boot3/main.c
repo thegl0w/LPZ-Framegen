@@ -96,7 +96,10 @@ static int read_cfg(const char *key, int def) {
   if (c) { char l[128]; while (fgets(l, sizeof l, c)) if (!strncmp(l, key, n) && l[n] == '=') v = atoi(l + n + 1); fclose(c); }
   return v;
 }
-static int read_saida(void) { return read_cfg("saida", 0); }
+#ifndef SAIDA_DEFAULT
+#define SAIDA_DEFAULT 0   /* test builds: BOOT3_CFLAGS="-DWAIT_FOREVER -DSAIDA_DEFAULT=1440" (then "saida=0" in the config turns it off) */
+#endif
+static int read_saida(void) { return read_cfg("saida", SAIDA_DEFAULT); }
 static int apply_saida(pid_t pid) {   /* frozen, before the swapchain exists: 1440 = applied, 0 = left 4K */
   static const uint32_t OUT_RVA[3] = {0x3f73db4u, 0x3f73dc9u, 0x3f73dd7u};   /* mov eax,[rbx+0xe10] / mov eax,[rbx+0xe14] / mov ecx,[rbx+0xe14] */
   static const uint8_t OUT_ORIG[3][6] = {{0x8b, 0x83, 0x10, 0x0e, 0, 0}, {0x8b, 0x83, 0x14, 0x0e, 0, 0}, {0x8b, 0x8b, 0x14, 0x0e, 0, 0}};
