@@ -584,6 +584,36 @@ static uint64_t g_dp_good;   /* profundidade que ja mostrou conteudo com o jogo 
  * LPZ_NATIVO (build.sh NATIVO=0|1); without it the injector is the 1440p-output-only one. */
 static int g_native;
 #define HUD_KNOWN_NAT 0xfbe7460000ULL   /* the HUD layer at native 1440p (same address in p27 and p29, like DP_KNOWN) */
+/* p27, p29 (t=120) and p32 died with the GPU stuck in vg_ext, the first pass reading the game textures through the
+ * descriptors found by the memory scan. At native there is no known-good depth address (4K: DP_KNOWN): a stale descriptor
+ * whose memory the game no longer maps faults the GPU. Every picked texture, and its compression metadata, must lie inside
+ * the game's mapped memory (consecutive vmmap entries); one that does not is dropped (vectors/depth: frame gen waits). */
+static int vm_covers(pid_t pid, uint64_t a, uint64_t len) {   /* 1 covered, 0 not, -1 unknown */
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, pid}; size_t sz = 0;
+  if (sysctl(mib, 4, NULL, &sz, NULL, 0)) return -1;
+  sz = sz * 4 / 3; char *map = malloc(sz); if (!map) return -1;
+  if (sysctl(mib, 4, map, &sz, NULL, 0)) { free(map); return -1; }
+  uint64_t end = a + len;
+  for (int hop = 0; hop < 256 && a < end; hop++) {
+    int adv = 0;
+    for (char *p = map; p < map + sz;) {
+      struct kinfo_vmentry *e = (struct kinfo_vmentry *)p; if (e->kve_structsize <= 0) break; p += e->kve_structsize;
+      if (a >= e->kve_start && a < e->kve_end) { a = e->kve_end; adv = 1; break; }
+    }
+    if (!adv) break;
+  }
+  free(map); return a >= end;
+}
+static int ext_mapped(pid_t pid, FILE *f, int e) {
+  if (!g_ext_addr[e]) return 1;
+  uint64_t bpp = (e >= 2 && e <= 5 && g_ext_fmt[e] == 71) ? 8 : 4, len = ((uint64_t)g_ext_w[e] * g_ext_h[e] * bpp + 0xffff) & ~0xffffULL;
+  int r = vm_covers(pid, g_ext_addr[e], len), rm = 1;
+  uint64_t meta = (uint64_t)(g_ext_desc[e][7] & 0x00ffffffu) << 16;   /* compression metadata (descriptor word 7) */
+  if (meta) rm = vm_covers(pid, meta, 0x10000);
+  if (rm == 0) fprintf(f, "  textura %d %#lx: metadados %#lx (palavra 7 lida como endereco) fora da memoria mapeada (so aviso)\n", e, g_ext_addr[e], meta);
+  if (r == 0) { fprintf(f, "  textura %d %#lx (%ux%u) fora da memoria mapeada do jogo: descartada\n", e, g_ext_addr[e], g_ext_w[e], g_ext_h[e]); return 0; }
+  return 1;
+}
 #endif
 #define DP_KNOWN 0x105e820000ULL   /* a profundidade do jogo dirigindo (mesmo endereco em todas as sessoes; a outra e a do menu) */
 struct ext_c { uint64_t base; uint32_t fmt, sw, w, h, n, d[8]; };
@@ -710,6 +740,16 @@ static int ext_scan(pid_t pid, FILE *f) {
   g_ext_addr[6] = 0;
   if (alt >= 0) { g_ext_addr[6] = c[alt].base; g_ext_w[6] = c[alt].w; g_ext_h[6] = c[alt].h; g_ext_sw[6] = c[alt].sw; for (int q = 0; q < 8; q++) g_ext_desc[6][q] = c[alt].d[q];
                   fprintf(f, "  outra candidata a profundidade: %#lx\n", g_ext_addr[6]); }
+#ifdef LPZ_NATIVO
+  if (g_native) {   /* calibration: the game's own display buffer must show as mapped, or the vmmap does not list GPU memory */
+    int cal = g_game[0] ? vm_covers(pid, g_game[0], (uint64_t)g_out_w * g_out_h * 4) : -1, bad = 0;
+    if (cal != 1) fprintf(f, "  conferencia da memoria: o buffer de tela %#lx nao aparece no mapa (%d): conferencia desligada\n", g_game[0], cal);
+    else {
+      for (int e = 0; e <= 6; e++) if (!ext_mapped(pid, f, e)) { g_ext_addr[e] = 0; if (e < 2) { g_ext_cnt[e] = 0; best[e] = -1; } bad++; }
+      fprintf(f, "  texturas conferidas na memoria mapeada: %s\n", bad ? "alguma descartada" : "todas ok");
+    }
+  }
+#endif
   return best[0] >= 0 || best[1] >= 0;
 }
 /* refaz as tabelas de descritores e as listas (depois de achar as texturas do jogo) */
@@ -732,6 +772,11 @@ static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
     for (i = 0; i < 50; i++) { usleep(10000); kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, solo_frames), &s1, 4); if (s1 - s0 >= 3) break; }
     usleep(20000);
     fprintf(f, "  refazer: frame gen em pausa (%u quadros so do jogo em %d0 ms)\n", s1 - s0, i + 1);
+  }
+  if (g_native && (!g_ext_addr[0] || !g_ext_addr[1])) {   /* vectors or depth dropped (not mapped): nothing to run on */
+    if (s->stage == 5) g_rb_hold = 1;
+    fprintf(f, "  refazer: sem vetores ou profundidade validos, frame gen fica em pausa (nova busca em 5 s)\n");
+    free(tables); free(streams); return 0;
   }
 #endif
   int ok = upload(pid, g_va + g_lp->off_tables, tables, tbl_bytes, f, "tabelas") == 0;
@@ -1164,7 +1209,9 @@ int main(void) {
 #endif
       if (t % 5 == 2) enforce_needs(pid, f, s.calls);   /* outro patch mexeu em resolucao / motion blur? devolve */
 #ifdef LPZ_NATIVO
-      if (g_rb_hold && t % 5 == 4 && s.stage == 5) { int r = lsfg_rebuild(pid, f, &s); fprintf(f, "t=%d refazer de novo: ok=%d\n", t, r); }
+      if (g_rb_hold && t % 5 == 4 && s.stage == 5) {
+        if (!g_ext_addr[0] || !g_ext_addr[1]) ext_scan(pid, f);   /* dropped as not mapped: look again */
+        int r = lsfg_rebuild(pid, f, &s); fprintf(f, "t=%d refazer de novo: ok=%d\n", t, r); }
 #endif
       {   /* rasgo na tela: o jogo pode pedir troca sem vsync; a rotina no jogo troca por vsync (arquivo /data/lpz/sem_vsync desliga) */
         static uint32_t last_fm = 0xffffffffu, last_fv = 0xffffffffu;
@@ -1253,7 +1300,13 @@ int main(void) {
       if (!g_vg_hold && t_vg_on >= 0 && (t == t_vg_on + 30 || t == t_vg_on + 120) && s.stage == 5 && s.pipe_kind >= 1 && s.pipe_kind <= LP_NPIPES && LP_PIPES[s.pipe_kind - 1]->need_ext) {
         uint64_t a0 = g_ext_addr[0], a1 = g_ext_addr[1], a2 = g_ext_addr[2];
         fprintf(f, "t=%d nova busca das texturas do jogo\n", t);
+#ifdef LPZ_NATIVO
+        int sc = ext_scan(pid, f);
+        if ((sc && (g_ext_addr[0] != a0 || g_ext_addr[1] != a1 || g_ext_addr[2] != a2) && ext_fits(g_lp)) ||
+            (g_native && (!g_ext_addr[0] || !g_ext_addr[1]))) {   /* dropped as not mapped: lsfg_rebuild pauses frame gen */
+#else
         if (ext_scan(pid, f) && (g_ext_addr[0] != a0 || g_ext_addr[1] != a1 || g_ext_addr[2] != a2) && ext_fits(g_lp)) {
+#endif
           int r = lsfg_rebuild(pid, f, &s); fprintf(f, "  texturas mudaram: tabelas e listas refeitas ok=%d\n", r);
         }
         RD();
