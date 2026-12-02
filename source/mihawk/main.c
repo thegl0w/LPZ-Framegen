@@ -971,7 +971,8 @@ int main(void) {
     if (ow == 2560 && oh == 1440) { lp_set_output(ow, oh); fprintf(f, "saida 1440p: pipes de 2560x1440 (MihawkGen + Guard, captura)\n");
       uint32_t mt[2] = {0, 0};   /* boot3 nativo=1: the video-out mode table constant {3840,2160} became {2560,1440} */
       g_native = !kernel_proc_copyout(pid, BASE + 0x9aaacc0, mt, 8) && mt[0] == 2560 && mt[1] == 1440; g_res_native = g_native;
-      fprintf(f, "tabela de modos de video: %ux%u (%s)\n", mt[0], mt[1], g_native ? "1440p nativo: HUD e pos em 2560x1440" : "tela 4K: HUD e pos em 4K"); }
+      fprintf(f, "tabela de modos de video: %ux%u (%s)\n", mt[0], mt[1], g_native ? "1440p nativo: HUD e pos em 2560x1440" : "tela 4K: HUD e pos em 4K");
+      if (g_native) fprintf(f, "1440p nativo: Guard sem 'vetores primeiro' (bit 64, preset Sharp): pontos escuros no p31\n"); }
 #else
     if (ow == 2560 && oh == 1440) { lp_set_output(ow, oh); fprintf(f, "saida 1440p: pipes de 2560x1440 (MihawkGen + Guard, captura)\n"); }
 #endif

@@ -226,7 +226,15 @@ static const char *gen_name(void) { return g_set.modo == 7 ? "MihawkGen" : g_set
 /* no menu: so 50% (com aviso de glitches) e 60% */
 static const char *BLUR_NAME[] = {"Off", "Low", "Medium", "High"};
 #define FX_PERF 49u   /* legenda + zona + sem conferencia geral */
+#ifdef LPZ_NATIVO
+#define FXWORD0() (g_hdr_now ? (g_hdr_guard ? (0x40000000u | FX_PERF) : 0x80000000u) : ((uint32_t)g_set.fx | ((uint32_t)g_set.blur << 8)))
+/* native 1440p: no "vectors first" (64, the Sharp preset). p31 was the first run where the Guard really worked on the scene at
+ * native (in p29 a wrong HUD layer sent most pixels out early): Sharp covered moving scenes in dark specks, the other presets
+ * were clean. Off until it is reproduced on the PC bench with a native capture; Sharp then runs as its other bits (3). */
+#define FXWORD() (FXWORD0() & (g_res_native ? ~64u : ~0u))
+#else
 #define FXWORD() (g_hdr_now ? (g_hdr_guard ? (0x40000000u | FX_PERF) : 0x80000000u) : ((uint32_t)g_set.fx | ((uint32_t)g_set.blur << 8)))   /* HDR: so Performance, sem vetores, sem blur; hdr_guard=0: gerador puro */
+#endif
 static int g_menu_open, g_sel, g_page;
 static char g_player_id[12] = "------";   /* ID fixo deste console (aparece no menu e vai no report) */
 static int g_report_req;   /* "Report a problem" pedido no menu (o laco principal envia) */
