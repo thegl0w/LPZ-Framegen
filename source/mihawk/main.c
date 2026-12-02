@@ -277,6 +277,13 @@ static int upload(pid_t pid, uint64_t va, const void *src, uint64_t len, FILE *f
     int w = 0; uint32_t d = 0;
     for (; w < 200; w++) { usleep(10000); kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, copy_done), &d, 4); if (d == seq) break; }
     if (d != seq) rc = -2;
+#ifdef LPZ_NATIVO
+    if (d != seq) {   /* no flip ran the copy in 2 s (p29 t=120: the game stalled): cancel the request, or a late copy could
+                       * land the NEXT upload's staging data at this request's offset */
+      uint32_t dn = 0; kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, copy_done), &dn, 4);
+      kernel_proc_copyin(pid, &dn, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, copy_seq), 4); g_seq = dn;
+    }
+#endif
     done += n;
   }
   fprintf(f, "envio %-8s %8lu bytes -> %#lx rc=%d\n", what, len, va, rc);
@@ -712,6 +719,21 @@ static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
   if (!tables || !streams) { free(tables); free(streams); return 0; }
   for (int k = 0; k < 2; k++) for (int h = 0; h < LP_NVAR; h++) for (uint32_t p = 0; p < g_lp->npasses; p++)
     lp_build_table((uint32_t *)(tables + ((uint64_t)(k * LP_NVAR + h) * g_lp->npasses + p) * (uint64_t)g_lp->table_sz), &g_lp->passes[p], k);
+#ifdef LPZ_NATIVO
+  /* frame gen live: the tables and lists were rewritten in place while the GPU could be running them. At native the HUD
+   * candidates change on most rescans, so descriptor bytes really change (p29 t=120: GPU stopped in vg_ext right after the
+   * tables were written, then the game closed). Pause first: the game-only list does not use the changed descriptors; once
+   * it has run 3 times, no normal list is in flight. On any failed upload frame gen stays paused (g_rb_hold) and the main
+   * loop retries; it resumes only after a complete rebuild. */
+  if (s->stage == 5) {
+    int32_t z = 0; uint32_t s0 = 0, s1 = 0; int i;
+    kernel_proc_copyin(pid, &z, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fg_on), 4); g_rb_hold = 1;
+    kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, solo_frames), &s0, 4);
+    for (i = 0; i < 50; i++) { usleep(10000); kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, solo_frames), &s1, 4); if (s1 - s0 >= 3) break; }
+    usleep(20000);
+    fprintf(f, "  refazer: frame gen em pausa (%u quadros so do jogo em %d0 ms)\n", s1 - s0, i + 1);
+  }
+#endif
   int ok = upload(pid, g_va + g_lp->off_tables, tables, tbl_bytes, f, "tabelas") == 0;
   if (ok && g_lp->need_ext) {                            /* o tamanho da textura do jogo vai nas listas (push) */
     for (int k = 0; k < 2; k++) {
@@ -725,6 +747,12 @@ static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
     if (ok) pipe_publish(pid, s);
   }
   free(tables); free(streams);
+#ifdef LPZ_NATIVO
+  if (g_rb_hold) {
+    if (ok) { g_rb_hold = 0; apply_live(pid); }   /* complete: frame gen back as the settings say */
+    else fprintf(f, "  refazer falhou: frame gen fica em pausa, nova tentativa em 5 s\n");
+  }
+#endif
   return ok;
 }
 /* captura (diagnostico): no proximo quadro a secao de captura roda; depois copia os 3 recortes para arquivos */
@@ -1134,6 +1162,9 @@ int main(void) {
         } }
 #endif
       if (t % 5 == 2) enforce_needs(pid, f, s.calls);   /* outro patch mexeu em resolucao / motion blur? devolve */
+#ifdef LPZ_NATIVO
+      if (g_rb_hold && t % 5 == 4 && s.stage == 5) { int r = lsfg_rebuild(pid, f, &s); fprintf(f, "t=%d refazer de novo: ok=%d\n", t, r); }
+#endif
       {   /* rasgo na tela: o jogo pode pedir troca sem vsync; a rotina no jogo troca por vsync (arquivo /data/lpz/sem_vsync desliga) */
         static uint32_t last_fm = 0xffffffffu, last_fv = 0xffffffffu;
         FILE *sv = fopen("/data/lpz/sem_vsync", "rb"); uint32_t fv = sv ? 0u : 1u, fm = 0; if (sv) fclose(sv);

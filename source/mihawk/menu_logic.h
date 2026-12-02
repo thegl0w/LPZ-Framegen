@@ -115,6 +115,7 @@ static int g_modo_saved = 0, g_fluxo_saved = 0;        /* modo/fluxo gravados: s
  * too (the test builds default to saida=1440: dropping it would turn 1440p back on at the next start) */
 static int g_saida = -1, g_nativo = -1, g_res1440 = -1, g_saida_cb = -1;
 static int g_res_native;   /* the injector found native 1440p: the Render resolution item also offers 67% (= full 2560x1440) */
+static int g_rb_hold;      /* tables/lists being rebuilt or a rebuild failed: frame gen paused until a complete one */
 static int res_native_of(int pct) { int p = pct * 3 / 2; return p > 100 ? 100 : p; }   /* same render size as pct% of 4K */
 /* native scale boot3 used: res_1440 from the config, else the Render resolution the game started with, x 1.5 */
 static int res1440n_pct(void) { return g_res1440 >= 50 && g_res1440 <= 100 ? g_res1440 : res_native_of(RES_VAL[g_res_boot]); }
@@ -364,6 +365,9 @@ static void menu_view(struct md_view *v) {
 static void apply_live(pid_t pid) {
   /* menu aberto: frame gen em pausa (o quadro anterior nao e mexido -> o menu nao pisca); volta ao fechar */
   int32_t fg = g_set.fg && !g_vg_hold && !g_menu_open; uint32_t c1 = COMBOS[g_set.c_menu].mask, c2 = COMBOS[g_set.c_fg].mask;
+#ifdef LPZ_NATIVO
+  if (g_rb_hold) fg = 0;
+#endif
   kernel_proc_copyin(pid, &fg, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, fg_on), 4);
   kernel_proc_copyin(pid, &c1, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, mask_c1), 4);
   kernel_proc_copyin(pid, &c2, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, mask_c2), 4);
