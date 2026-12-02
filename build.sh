@@ -19,6 +19,7 @@
 #     -DDEV_CAPKEY    hold L1+R1+Up for 400 ms: one burst of 10 captures per session (needs WITH_CAP=1)
 #     -DDEV_AUTOCAP   the same burst by itself, 90 s after frame gen starts
 #     -DDEV_CYCLE     cycle Sharp / Performance / Balanced every 30 s and tag the GPU log lines (tools/lpzcheck.py)
+#     -DDEV_PASSLOG   poll the GPU progress mark every 1 ms; when the game dies, log the last pass that finished
 #   BOOT3_CFLAGS=...  flags for boot3 (default -DWAIT_FOREVER; empty = as in the v1.1.1 release)
 #   NATIVO=0|1        build native 1440p (boot3 patches the video-out mode table when the config has saida=1440; the
 #                     value is the default for "nativo=" in the config). Unset: neither boot3 nor the injector has it.

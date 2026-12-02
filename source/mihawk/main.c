@@ -782,6 +782,37 @@ static void gpu_time_sample(pid_t pid, struct mh_state *s) {
     }
   }
 }
+#ifdef DEV_PASSLOG
+/* dev (p27-1440n crash on the first motion): how far the GPU got in our list. The mark word is polled every 1 ms while frame
+ * gen runs; when the game dies the last value names the last pass that finished (and the one after it, the suspect). */
+static uint32_t g_pl_last, g_pl_max, g_pl_ring[16]; static uint64_t g_pl_ring_t[16], g_pl_frames, g_pl_n;
+static uint64_t pl_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000; }
+static void passlog_poll(pid_t pid, struct mh_state *s) {
+  uint32_t v = 0; if (kernel_proc_copyout(pid, s->va + g_lp->off_mark, &v, 4) || v == g_pl_last) return;
+  if (v == 0x1000) g_pl_frames++;
+  if (v > g_pl_max && v < 0x1100) g_pl_max = v;
+  g_pl_ring[g_pl_n & 15] = v; g_pl_ring_t[g_pl_n & 15] = pl_ms(); g_pl_n++; g_pl_last = v;
+}
+static void passlog_pass(FILE *f, const char *what, int h, uint32_t v) {
+  int e = (int)v - 0x1000, pi = e > 0 && e < 256 ? g_vmap[h][e] - 1 : -1;
+  if (pi < 0 || (uint32_t)pi >= g_lp->npasses) { fprintf(f, "%s: -", what); return; }
+  const struct lp_pass *p = &g_lp->passes[pi];
+  fprintf(f, "%s: passe %d (kernel %u, %ux%u grupos, modo %u, ref %d %d %d %d)", what, pi, p->k, p->gx, p->gy, p->mode, p->ref[0], p->ref[1], p->ref[2], p->ref[3]);
+}
+static void passlog_report(FILE *f) {
+  if (!g_pl_n) { fprintf(f, "DEV_PASSLOG: nenhuma marca lida\n"); return; }
+  uint64_t now = pl_ms(), tl = g_pl_ring_t[(g_pl_n - 1) & 15];
+  fprintf(f, "DEV_PASSLOG: marca final %#x (sem mudar ha %lu ms), maior marca %#x, listas iniciadas %lu, mudancas %lu\n",
+          g_pl_last, now - tl, g_pl_max, g_pl_frames, g_pl_n);
+  for (int h = 0; h < LP_NVAR; h++) {
+    fprintf(f, "  variante %d: ", h); passlog_pass(f, "terminou", h, g_pl_last); fprintf(f, " | ");
+    passlog_pass(f, "seguinte", h, g_pl_last + 1); fputc(10, f);
+  }
+  fprintf(f, "  ultimas marcas (ms antes do fim):");
+  for (uint64_t j = g_pl_n > 16 ? g_pl_n - 16 : 0; j < g_pl_n; j++) fprintf(f, " %#x@%lu", g_pl_ring[j & 15], now - g_pl_ring_t[j & 15]);
+  fputc(10, f);
+}
+#endif
 static void gpu_time_report(FILE *f) {
   if (!g_ts_n) return;
   /* relogio: assume 100 MHz; confere pelo intervalo entre quadros (deveria dar ~33,3 ms) */
@@ -1040,7 +1071,12 @@ int main(void) {
     int t_switch = 0, t_vg_on = 0; uint64_t gen_switch = 0;
     for (int t = 0; ; t++) {
       for (int q = 0; q < 100; q++) {                /* controle: 100 leituras por segundo */
+#ifdef DEV_PASSLOG
+        if (s.stage == 5 && s.pipe_kind >= 1 && s.pipe_kind <= LP_NPIPES) for (int z = 0; z < 10; z++) { usleep(1000); passlog_poll(pid, &s); }
+        else usleep(10000);
+#else
         usleep(10000);
+#endif
         uint32_t b = 0; kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_buttons), &b, 4);
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         menu_tick(pid, b, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, f);
@@ -1175,6 +1211,9 @@ int main(void) {
           fprintf(f, "t=%d profundidade vazia (%u de %u): trocada para %#lx, refeito ok=%d\n", t, mx[4], smp, g_ext_addr[1], r);
         }
       }
+#ifdef DEV_PASSLOG
+      if (find_game() != pid) passlog_report(f);
+#endif
       if (find_game() != pid) { fprintf(f, "jogo fechou apos %d s, gerados=%lu\n", t, s.gen_frames); fclose(f); return 0; }
       RD();
       if (t == 10 || t == 30 || t == 90 || (t > 90 && t % 120 == 0)) pace_report(f, &s);

@@ -191,6 +191,11 @@ static uint32_t *gpu_ts(uint32_t *at, uint64_t a) {
   return at + 8;
 }
 static int g_prof_pass[24], g_prof_n;   /* perfil por passe: indice do passe de cada marca */
+#ifdef DEV_PASSLOG
+/* dev: each pass ends with a barrier that writes its own value (0x1001, 0x1002, ...) to the mark word; 0x1000 = list started.
+ * Mark value - 0x1000 -> pass index + 1 (0 = none), per history variant h of the normal (not solo) list. */
+static int16_t g_vmap[LP_NVAR][256];
+#endif
 static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *ov, uint32_t *ovn, uint32_t *cap) {
   uint64_t mk = g_va + g_lp->off_mark;
   uint32_t *at = w, v[4], val = 0x1000;
@@ -218,6 +223,9 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
     if (p->mode == 8 && g_vg_stage >= 2) continue;
     if (p->mode == 9 && g_vg_stage < 2) continue;
     if (p->mode >= 5 && p->mode <= 7 && p->mode != 5 + h) continue;
+#ifdef DEV_PASSLOG
+    if (!solo && h >= 0 && h < LP_NVAR && val >= 0x1000 && val - 0x1000 < 256) g_vmap[h][val - 0x1000] = (int16_t)(i + 1);   /* this pass gets val */
+#endif
     uint64_t table = g_va + g_lp->off_tables + ((uint64_t)(k * LP_NVAR + h) * g_lp->npasses + i) * (uint64_t)g_lp->table_sz;
     static const uint32_t zero3[3] = {0, 0, 0};
     int npush = (int)g_lp->kernels[p->k].npush;           /* overlay: 3 push (valores entram a cada quadro) */
