@@ -900,15 +900,11 @@ int main(void) {
   { char why[96]; g_has_lsfg = lp_pack_load("/data/lpz/lossless.pack", why, sizeof why); snprintf(g_pack_msg, sizeof g_pack_msg, "%s", why); }   /* Lossless do proprio jogador */
 #endif
   settings_load(); player_id_load();
+  int guard_bad = -2;   /* the crash marker is acted on once the output size is known (1440p: no downgrade, see below) */
   if (!access(MODE_GUARD, F_OK)) {                     /* a ultima montagem de modo nao chegou aos 15 s: caiu */
     FILE *gm = fopen(MODE_GUARD, "r"); int bad = -1; if (gm) { if (fscanf(gm, "%d", &bad) != 1) bad = -1; fclose(gm); }
     remove(MODE_GUARD);
-    /* volta para o padrao testado (MihawkGen + Guard, preset Balanced); se foi ele que caiu, MihawkGen sem Guard */
-    if (bad == 9) g_set.modo = 0; else g_set.modo = 7;   /* (o preset - correcoes de imagem - nao muda) */
-    g_set.fluxo = 0; g_modo_saved = g_set.modo; g_fluxo_saved = 0; settings_save();
-    g_guard_msg = bad;
-    notify(g_set.modo == 7 ? "LPZ Framegen: the last mode crashed the game - switched back to Balanced (MihawkGen + Guard)"
-                           : "LPZ Framegen: MihawkGen + Guard crashed the game - switched to MihawkGen (no Guard)");
+    guard_bad = bad;
   }
   fprintf(f, "pacote do Lossless (/data/lpz/lossless.pack): %s\n", g_pack_msg);
   pid_t pid = find_game(); fprintf(f, "lpz framegen mihawk " LPZ_VERSION " modo=%d pid=%d passes=%d kernels=%d total=%#llx\n", MODE, pid, MP_NPASSES, MP_NKERNELS, MP_OFF_TOTAL);
@@ -934,6 +930,27 @@ int main(void) {
       char m[120]; snprintf(m, sizeof m, "LPZ Framegen: game output %ux%u is not supported (4K or 1440p only) - frame gen off", ow, oh);
       fprintf(f, "%s\n", m); fclose(f); notify(m); return 1;
     } }
+  if (guard_bad != -2 && lp_out_1440()) {
+    /* 1440p: only MihawkGen + Guard has a pipe, so a downgrade would leave a mode that never starts (p27 -> p28: modo=mihawk
+     * saved, frame gen refused every launch). The saved mode stays; frame gen is skipped for this one launch only. */
+#ifdef DEV_PASSLOG
+    fprintf(f, "protecao: o tipo %d caiu na sessao anterior (1440p); DEV_PASSLOG: ignorado, frame gen roda de novo\n", guard_bad);
+#else
+    fprintf(f, "protecao: o tipo %d caiu na sessao anterior (1440p): frame gen desligada so nesta sessao, modo gravado mantido\n", guard_bad);
+    fclose(f); notify("LPZ Framegen: frame gen crashed the game last time - off for this launch only"); return 1;
+#endif
+  } else if (guard_bad != -2) {
+    /* volta para o padrao testado (MihawkGen + Guard, preset Balanced); se foi ele que caiu, MihawkGen sem Guard */
+    if (guard_bad == 9) g_set.modo = 0; else g_set.modo = 7;   /* (o preset - correcoes de imagem - nao muda) */
+    g_set.fluxo = 0; g_modo_saved = g_set.modo; g_fluxo_saved = 0; settings_save();
+    g_guard_msg = guard_bad;
+    notify(g_set.modo == 7 ? "LPZ Framegen: the last mode crashed the game - switched back to Balanced (MihawkGen + Guard)"
+                           : "LPZ Framegen: MihawkGen + Guard crashed the game - switched to MihawkGen (no Guard)");
+  }
+  if (lp_out_1440() && !lp_out_ok(want_kind())) {   /* a saved mode without a 1440p pipe: MihawkGen + Guard for this run */
+    fprintf(f, "saida 1440p: modo gravado %d sem pipe, nesta sessao MihawkGen + Guard\n", g_set.modo);
+    g_set.modo = 7; g_set.fluxo = 0;
+  }
   struct mh_state s; memset(&s, 0, sizeof s);
   s.fn_dmsize  = sym(pid, "libkernel.sprx", "sceKernelGetDirectMemorySize");
   s.fn_alloc   = sym(pid, "libkernel.sprx", "sceKernelAllocateDirectMemory");
