@@ -136,6 +136,53 @@ static int modetab_write(pid_t pid, const int filled[2], uint32_t w, uint32_t h)
   }
   return 0;
 }
+/* Screen viewports and UI size at native 1440p ("ui_1440=0" leaves them stock). Sites, check bytes and new bytes as
+ * released in gta6-true-1440p v0.3.0-beta (patches 4 and 5, console-verified; docs/how-it-works.md there):
+ *  4. the 12 vmovsd loads of the screen viewport size pair 0xe7bbaa4 (filled with the TV's 3840x2160 at run time) read
+ *     the patched mode constant 0x9aaacc0 = {2560,1440} instead (rel32 only): fixes the small loading screen.
+ *  5. the UI is authored in 4K: (a) the UI screen GetWidth/GetHeight return 3840/2160, (b) the UI root update lays the
+ *     roots out at 3840x2160, (c) the root measure sets the roots' render scale to the game's own 2/3 constant 0x9c7b9ec
+ *     instead of 1.0. HUD and menus come out at their 4K proportions on the 2560x1440 UI target.
+ * All or nothing: every byte is checked before any write; a failed write puts back what was written. */
+static const struct { uint32_t rva; uint8_t op[4]; uint32_t old, neu; } VP[12] = {
+  {0x44a3343u, {0xc5,0xfb,0x10,0x05}, 0x0a318759u, 0x05607975u}, {0x44a3552u, {0xc5,0xfb,0x10,0x05}, 0x0a31854au, 0x05607766u},
+  {0x44a3768u, {0xc5,0xfb,0x10,0x05}, 0x0a318334u, 0x05607550u}, {0x44a397eu, {0xc5,0xfb,0x10,0x05}, 0x0a31811eu, 0x0560733au},
+  {0x44a3b94u, {0xc5,0xfb,0x10,0x05}, 0x0a317f08u, 0x05607124u}, {0x44a3daau, {0xc5,0xfb,0x10,0x05}, 0x0a317cf2u, 0x05606f0eu},
+  {0x853ec26u, {0xc5,0xfb,0x10,0x0d}, 0x0627ce76u, 0x0156c092u}, {0x853ee73u, {0xc5,0xfb,0x10,0x0d}, 0x0627cc29u, 0x0156be45u},
+  {0x853f0c0u, {0xc5,0xfb,0x10,0x0d}, 0x0627c9dcu, 0x0156bbf8u}, {0x853f30du, {0xc5,0xfb,0x10,0x0d}, 0x0627c78fu, 0x0156b9abu},
+  {0x853f55au, {0xc5,0xfb,0x10,0x0d}, 0x0627c542u, 0x0156b75eu}, {0x853f7a7u, {0xc5,0xfb,0x10,0x0d}, 0x0627c2f5u, 0x0156b511u},
+};
+/* the UI sites as one list (5a getters, 5b root layout, 5c render scale rel32) */
+static const struct fix_ui { uint32_t rva; uint8_t len, old[9], neu[9]; } UI5[7] = {
+  {0x1963f30u, 6, {0x8b, 0x05, 0x2a, 0xa3, 0x3e, 0x0b}, {0xb8, 0x00, 0x0f, 0x00, 0x00, 0xc3}},               /* mov eax,3840; ret */
+  {0x1963f40u, 6, {0x8b, 0x05, 0x1e, 0xa3, 0x3e, 0x0b}, {0xb8, 0x70, 0x08, 0x00, 0x00, 0xc3}},               /* mov eax,2160; ret */
+  {0x1c8ac97u, 7, {0x44, 0x8b, 0x2d, 0xc2, 0x35, 0x0c, 0x0b}, {0x41, 0xbd, 0x00, 0x0f, 0x00, 0x00, 0x90}},   /* mov r13d,3840 */
+  {0x1c8acb2u, 6, {0x8b, 0x05, 0xac, 0x35, 0x0c, 0x0b},       {0xb8, 0x70, 0x08, 0x00, 0x00, 0x90}},         /* mov eax,2160 */
+  {0x1c8b12au, 7, {0x44, 0x8b, 0x25, 0x2f, 0x31, 0x0c, 0x0b}, {0x41, 0xbc, 0x00, 0x0f, 0x00, 0x00, 0x90}},   /* mov r12d,3840 */
+  {0x1c8b145u, 6, {0x8b, 0x05, 0x19, 0x31, 0x0c, 0x0b},       {0xb8, 0x70, 0x08, 0x00, 0x00, 0x90}},         /* mov eax,2160 */
+  {0x1c8a400u, 9, {0xc4, 0xe2, 0x79, 0x18, 0x05, 0xd3, 0xfe, 0xfe, 0x07}, {0xc4, 0xe2, 0x79, 0x18, 0x05, 0xe3, 0x15, 0xff, 0x07}},   /* vbroadcastss [1.0] -> [2/3] */
+};
+static int ui_check(pid_t pid) {   /* 0 = all stock */
+  uint8_t cur[9]; uint32_t rel, k23 = 0;
+  for (int i = 0; i < 12; i++)
+    if (kernel_proc_copyout(pid, BASE + VP[i].rva, cur, 8) || memcmp(cur, VP[i].op, 4) || (memcpy(&rel, cur + 4, 4), rel != VP[i].old)) return -1 - i;
+  for (int i = 0; i < 7; i++)
+    if (kernel_proc_copyout(pid, BASE + UI5[i].rva, cur, UI5[i].len) || memcmp(cur, UI5[i].old, UI5[i].len)) return -20 - i;
+  if (kernel_proc_copyout(pid, BASE + 0x9c7b9ecu, &k23, 4) || k23 != 0x3f2aaaabu) return -30;   /* the game's 2/3 */
+  return 0;
+}
+static int ui_write(pid_t pid) {
+  int i, j, rc = 0; uint8_t chk[9];
+  for (i = 0; i < 12 && !rc; i++)
+    if (write_code(pid, BASE + VP[i].rva + 4, &VP[i].neu, 4) || kernel_proc_copyout(pid, BASE + VP[i].rva + 4, chk, 4) || memcmp(chk, &VP[i].neu, 4)) rc = -1 - i;
+  for (j = 0; j < 7 && !rc; j++)
+    if (write_code(pid, BASE + UI5[j].rva, UI5[j].neu, UI5[j].len) || kernel_proc_copyout(pid, BASE + UI5[j].rva, chk, UI5[j].len) || memcmp(chk, UI5[j].neu, UI5[j].len)) rc = -20 - j;
+  if (rc) {   /* put back everything attempted (the failed site included) */
+    for (int q = 0; q < i; q++) write_code(pid, BASE + VP[q].rva + 4, &VP[q].old, 4);
+    for (int q = 0; q < j; q++) write_code(pid, BASE + UI5[q].rva, UI5[q].old, UI5[q].len);
+  }
+  return rc;
+}
 #endif
 static int apply_saida(pid_t pid) {   /* frozen, before the swapchain exists: 1440 = applied, 0 = left 4K */
   static const uint32_t OUT_RVA[3] = {0x3f73db4u, 0x3f73dc9u, 0x3f73dd7u};   /* mov eax,[rbx+0xe10] / mov eax,[rbx+0xe14] / mov ecx,[rbx+0xe14] */
@@ -145,12 +192,14 @@ static int apply_saida(pid_t pid) {   /* frozen, before the swapchain exists: 14
   static const uint8_t NOP7[7] = {0x0f, 0x1f, 0x80, 0, 0, 0, 0};
 #ifdef NATIVO_DEFAULT
   const uint32_t w = 2560, h = 1440;
-  int nat = read_cfg("nativo", NATIVO_DEFAULT) != 0, filled[2] = {0, 0};
+  int nat = read_cfg("nativo", NATIVO_DEFAULT) != 0, filled[2] = {0, 0}, ui = read_cfg("ui_1440", 1) != 0;
   for (int i = 0; i < 3; i++) {
     uint8_t c6[6]; if (kernel_proc_copyout(pid, BASE + OUT_RVA[i], c6, 6) || memcmp(c6, OUT_ORIG[i], 6)) { fprintf(g_log, "saida 1440p: local %d diferente, saida 4K\n", i); return 0; }
   }
   if (nat) { int rc = modetab_check(pid, filled);
     if (rc) { fprintf(g_log, "1440p nativo: tabela de modos de video diferente (rc=%d), fica a saida 1440p sem ela\n", rc); nat = 0; } }
+  if (nat && ui) { int rc = ui_check(pid);
+    if (rc) { fprintf(g_log, "1440p nativo: viewports/HUD com bytes diferentes (rc=%d): ficam como vem\n", rc); ui = 0; } }
   int cb = read_cfg("saida_cb", nat ? 0 : 1) != 0;   /* native (as run f): the callback stays stock */
 #else
   const uint32_t w = 2560, h = 1440; int cb = read_cfg("saida_cb", 1) != 0;
@@ -178,6 +227,11 @@ static int apply_saida(pid_t pid) {   /* frozen, before the swapchain exists: 14
     else fprintf(g_log, "1440p nativo: tabela de modos de video 2560x1440 (constante; ja preenchidas: SDR %s, HDR %s)\n",
                  filled[0] ? "sim" : "nao", filled[1] ? "sim" : "nao");
     g_nativo = nat;
+    if (nat && ui) {   /* the viewport loads point at the mode constant: only once it says 2560x1440 */
+      int r2 = ui_write(pid);
+      if (r2) fprintf(g_log, "1440p nativo: escrita viewports/HUD falhou (rc=%d), desfeita\n", r2);
+      else fprintf(g_log, "1440p nativo: 12 viewports de tela -> 2560x1440, HUD/menus em 3840x2160 na escala 2/3 (true-1440p v0.3.0 patches 4 e 5)\n");
+    } else if (nat) fprintf(g_log, "1440p nativo: viewports/HUD como vem (ui_1440=0 ou bytes diferentes)\n");
   }
 #endif
   if (cb) {   /* mov ecx,[rax+0x608] / mov edx,[rax+0x60c] -> mov ecx,w / mov edx,h; its two "override size" cmovne -> nop */
