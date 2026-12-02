@@ -576,6 +576,7 @@ static uint64_t g_dp_good;   /* profundidade que ja mostrou conteudo com o jogo 
  * so the HUD-layer candidates are output-sized. Without it (1440p swapchain, 4K display) they stay 4K. Build flag
  * LPZ_NATIVO (build.sh NATIVO=0|1); without it the injector is the 1440p-output-only one. */
 static int g_native;
+#define HUD_KNOWN_NAT 0xfbe7460000ULL   /* the HUD layer at native 1440p (same address in p27 and p29, like DP_KNOWN) */
 #endif
 #define DP_KNOWN 0x105e820000ULL   /* a profundidade do jogo dirigindo (mesmo endereco em todas as sessoes; a outra e a do menu) */
 struct ext_c { uint64_t base; uint32_t fmt, sw, w, h, n, d[8]; };
@@ -648,9 +649,29 @@ static int ext_scan(pid_t pid, FILE *f) {
     if (alt < 0 || c[j].n > c[alt].n) alt = j;
   g_ext_cnt[0] = best[0] >= 0 ? c[best[0]].n : 0; g_ext_cnt[1] = best[1] >= 0 ? c[best[1]].n : 0;
   /* candidatas a cena sem HUD: texturas de cor 4K (fora os buffers de tela), as 4 mais referenciadas */
+#ifdef LPZ_NATIVO
+  uint64_t hud_prev = g_ext_addr[2];
+#endif
   for (int e = 2; e < 6; e++) g_ext_addr[e] = 0;
   for (int e = 2; e < 6; e++) {
     int bj = -1;
+#ifdef LPZ_NATIVO
+    /* native 1440p: in game the scene's own 2560x1440 RGBA8 targets (G-buffer, next to the vectors) are referenced more than
+     * the HUD layer, so the most-referenced pick became a scene texture and the HUD was warped (p29). The HUD layer is the
+     * top pick on the loading screen (0xfbe7460000 in p27 and p29, as 0xfbdfda0000 at 4K in every session): keep the known
+     * address, else the previous pick while it is still there. */
+    if (e == 2 && g_native) {
+      int prev = -1;
+      for (int j = 0; j < nc; j++) {
+        if (c[j].fmt != 56 || c[j].w != g_out_w || c[j].h != g_out_h) continue;
+        if (c[j].base == HUD_KNOWN_NAT) { bj = j; break; }
+        if (hud_prev && c[j].base == hud_prev && c[j].n >= 3) prev = j;
+      }
+      if (bj < 0) bj = prev;
+      if (bj >= 0) fprintf(f, "  camada do HUD (1440p nativo): %#lx %s\n", c[bj].base, c[bj].base == HUD_KNOWN_NAT ? "(endereco conhecido)" : "(a mesma de antes)");
+    }
+    if (bj < 0)
+#endif
     for (int j = 0; j < nc; j++) {
 #ifdef LPZ_NATIVO
       if (!(c[j].fmt == 56 || (e > 2 && (c[j].fmt == 50 || c[j].fmt == 36 || c[j].fmt == 71))) ||
@@ -921,7 +942,7 @@ int main(void) {
 #ifdef LPZ_NATIVO
     if (ow == 2560 && oh == 1440) { lp_set_output(ow, oh); fprintf(f, "saida 1440p: pipes de 2560x1440 (MihawkGen + Guard, captura)\n");
       uint32_t mt[2] = {0, 0};   /* boot3 nativo=1: the video-out mode table constant {3840,2160} became {2560,1440} */
-      g_native = !kernel_proc_copyout(pid, BASE + 0x9aaacc0, mt, 8) && mt[0] == 2560 && mt[1] == 1440;
+      g_native = !kernel_proc_copyout(pid, BASE + 0x9aaacc0, mt, 8) && mt[0] == 2560 && mt[1] == 1440; g_res_native = g_native;
       fprintf(f, "tabela de modos de video: %ux%u (%s)\n", mt[0], mt[1], g_native ? "1440p nativo: HUD e pos em 2560x1440" : "tela 4K: HUD e pos em 4K"); }
 #else
     if (ow == 2560 && oh == 1440) { lp_set_output(ow, oh); fprintf(f, "saida 1440p: pipes de 2560x1440 (MihawkGen + Guard, captura)\n"); }

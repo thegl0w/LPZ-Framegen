@@ -415,8 +415,10 @@ int main(void) {
     if (read_native_gfx()) fprintf(g_log, "graficos: como o jogo vem (gfx_leve=1 no config liga sombras e volumetricos leves)\n");
     else apply_fix_group(pid, GFX_FIX, 3, "graficos (sombras, volumetricos)");
 #ifdef NATIVO_DEFAULT
-    if (g_saida == 1440 && g_nativo) {   /* native 1440p: res_1440 = % of the 2560x1440 output, 50..100, default 100 (native) */
-      int p = read_cfg("res_1440", 100); if (p < 50 || p > 100) p = 100;
+    if (g_saida == 1440 && g_nativo) {   /* native 1440p: res_1440 = % of the 2560x1440 output, 50..100 */
+      /* without res_1440 the menu's Render resolution decides, as the same render size as at 4K: res_pct x 1.5 (60% of 4K =
+       * 2304x1296 = 90%, 67% = full 2560x1440). p29: native 1.0 + frame gen put the game at 36.7 ms (57-82% late) */
+      int p = read_cfg("res_1440", -1); if (p < 50 || p > 100) { p = read_res_pct() * 3 / 2; if (p > 100) p = 100; }
       build_res_fix(p); fprintf(g_log, "resolucao interna (1440p nativo): %d%% = %dx%d (res_1440)\n", p, 2560 * p / 100, 1440 * p / 100);
       apply_fix_group(pid, &g_res_fix, 1, "resolucao interna (TAA2U)");
     } else

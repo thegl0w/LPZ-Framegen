@@ -114,7 +114,10 @@ static int g_modo_saved = 0, g_fluxo_saved = 0;        /* modo/fluxo gravados: s
  * then = % of the 2560x1440 output (50..100, default 100); saida_cb default: stock with nativo. saida=0 is kept in the file
  * too (the test builds default to saida=1440: dropping it would turn 1440p back on at the next start) */
 static int g_saida = -1, g_nativo = -1, g_res1440 = -1, g_saida_cb = -1;
-static int res1440n_pct(void) { return g_res1440 >= 50 && g_res1440 <= 100 ? g_res1440 : 100; }   /* native: always patched */
+static int g_res_native;   /* the injector found native 1440p: the Render resolution item also offers 67% (= full 2560x1440) */
+static int res_native_of(int pct) { int p = pct * 3 / 2; return p > 100 ? 100 : p; }   /* same render size as pct% of 4K */
+/* native scale boot3 used: res_1440 from the config, else the Render resolution the game started with, x 1.5 */
+static int res1440n_pct(void) { return g_res1440 >= 50 && g_res1440 <= 100 ? g_res1440 : res_native_of(RES_VAL[g_res_boot]); }
 #else
 static int g_saida = 0, g_res1440 = -1, g_saida_cb = -1;
 #endif
@@ -265,6 +268,10 @@ static void ui_build(void) {
     }
   } else {
     snprintf(v, sizeof v, "%d%%%s", RES_VAL[g_set.res], g_set.res != g_res_boot ? " (restart)" : "");
+#ifdef LPZ_NATIVO
+    if (g_res_native) { int n = res_native_of(RES_VAL[g_set.res]);
+      snprintf(v, sizeof v, "%dx%d%s", 2560 * n / 100, 1440 * n / 100, g_set.res != g_res_boot ? " (restart)" : ""); }
+#endif
     ui_item(3, g_sel == AV_RES, "Render resolution", v);
     ui_item(4, g_sel == AV_SHARP, "Sharpness", SHARP_NAME[g_set.sharp]);
     ui_item(5, g_sel == AV_FILA, "Input lag", g_set.fila == 3 ? "Smoother" : g_set.fila ? "Lower lag" : "Unlimited");
@@ -334,6 +341,9 @@ static void menu_view(struct md_view *v) {
   } else {
     { static char hd[48]; snprintf(hd, sizeof hd, "More settings  -  your ID: %s", g_player_id); ROW(MD_HEADER, 0, 0, 0, 0, 0, 0, hd, LPZ_VERSION); }
     snprintf(val[0], sizeof val[0], "%d%%", RES_VAL[g_set.res]);
+#ifdef LPZ_NATIVO
+    if (g_res_native) { int n = res_native_of(RES_VAL[g_set.res]); snprintf(val[0], sizeof val[0], "%dx%d", 2560 * n / 100, 1440 * n / 100); }
+#endif
     ROW(MD_VALUE, g_sel == AV_RES, 0, 2, (int8_t)(RES_VAL[g_set.res] > 50 ? 1 : 0), 0, (uint8_t)(g_set.res != g_res_boot || RES_VAL[g_set.res] <= 50), "Render resolution", val[0]);
     snprintf(val[1], sizeof val[1], "%s", g_set.sharp ? (char[2]){(char)('0' + g_set.sharp), 0} : "Off");
     ROW(MD_VALUE, g_sel == AV_SHARP, 0, NSHARP - 1, (int8_t)(g_set.sharp - 1), 0, 0, "Sharpness", val[1]);
@@ -426,7 +436,12 @@ static void menu_tick(pid_t pid, uint32_t b, uint64_t now_ms, FILE *log) {
       case IT_ADV: if (pressed & (BT_CROSS | BT_RIGHT)) { g_page = 1; g_sel = 0; } break;
       case IT_CLOSE: if (pressed & BT_CROSS) { g_menu_open = 0; settings_save(); } break;
       } else switch (g_sel) {
-      case AV_RES: g_set.res = RES_VAL[g_set.res] == 50 ? 2 : 0;   /* 60% <-> 50% */
+      case AV_RES:
+#ifdef LPZ_NATIVO
+        /* native: 2304x1296 (60%) -> 2560x1440 (67% = full native) -> 1920x1080 (50%) -> 2304x1296; 55/65 from the config -> 60 */
+        if (g_res_native) { int was = RES_VAL[g_set.res]; g_set.res = was == 60 ? 4 : was == 67 ? 0 : 2; } else
+#endif
+        g_set.res = RES_VAL[g_set.res] == 50 ? 2 : 0;   /* 60% <-> 50% */
         if (g_set.res != g_res_boot) snprintf(g_msg, sizeof g_msg, "  Resolution applies after game restart");
         break;
       case AV_SHARP: g_set.sharp = (g_set.sharp + NSHARP + d) % NSHARP; break;
